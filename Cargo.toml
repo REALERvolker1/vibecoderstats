@@ -8,6 +8,11 @@ version = "0.1.0"
 default = ["native-tls"]
 native-tls = ["reqwest/native-tls"]
 rustls = ["reqwest/rustls"]
+# Direct query of Anthropic's OAuth usage endpoint with Claude Code's
+# subscription credentials. Anthropic's credential policy restricts
+# third-party handling of those credentials, so this is opt-in; without
+# it, Claude usage comes only from the statusline cache.
+claude-oauth = []
 
 [dependencies]
 base64 = "0.23"

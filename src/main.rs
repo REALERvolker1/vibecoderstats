@@ -25,6 +25,24 @@ struct Cli {
     /// Table theme for pretty output; defaults to the terminal's likely Unicode support.
     #[arg(long, value_enum)]
     theme: Option<output::ThemeSelection>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum Command {
+    /// Cache usage from a provider payload on stdin. Intended for Claude
+    /// Code's statusline, which sends rate limits it has already paid to
+    /// compute — no credentials involved.
+    Ingest {
+        /// The provider whose payload stdin holds.
+        provider: IngestProvider,
+    },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum IngestProvider {
+    Claude,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -88,6 +106,11 @@ async fn main() -> ExitCode {
     tracing::debug!("Debug build, tracing init");
 
     let cli = Cli::parse();
+    if let Some(command) = cli.command {
+        return match command {
+            Command::Ingest { provider } => ingest(provider),
+        };
+    }
     #[cfg(unix)]
     clock::init_locale();
     let providers = selection(cli.provider, &Provider::ALL);
@@ -126,6 +149,48 @@ async fn main() -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// Cache usage from a provider payload on stdin. Statusline integration:
+/// Claude Code pipes its status JSON here, and only the rate limits are
+/// kept.
+fn ingest(provider: IngestProvider) -> ExitCode {
+    let bytes = match read_stdin_bounded() {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let env = auth::Env::from_process();
+    let result = match provider {
+        IngestProvider::Claude => backend::anthropic::ingest_statusline(&bytes, &env),
+    };
+    match result {
+        Ok(windows) => {
+            tracing::info!(windows = windows.len(), "ingested provider usage");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Read stdin, capped: a statusline payload is a few kilobytes.
+fn read_stdin_bounded() -> Result<Vec<u8>, std::io::Error> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .take(backend::MAX_RESPONSE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > backend::MAX_RESPONSE_BYTES {
+        return Err(std::io::Error::other(
+            "stdin payload exceeds 1 MiB; refusing to parse it",
+        ));
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]

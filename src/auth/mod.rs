@@ -4,8 +4,12 @@
 //! overrides, saved logins, CLI credential exports. Nothing here performs
 //! network requests; backends consume the resulting credentials.
 
-pub mod claude;
 pub mod codex;
+// The OAuth credential paths are policy-sensitive: Anthropic restricts
+// third-party handling of Claude subscription credentials, so they ship
+// only when explicitly enabled.
+#[cfg(feature = "claude-oauth")]
+pub mod claude;
 pub mod ollama;
 pub mod opencode;
 
@@ -23,8 +27,9 @@ use std::{
 use tokio::io::AsyncReadExt;
 
 /// Credential-shaped reads are capped so that corrupted files, misbehaving
-/// CLIs, and oversized exports cannot exhaust memory. A credential payload is
-/// a few kilobytes; a MiB is generous.
+/// CLIs, and oversized exports cannot exhaust memory. A credential payload
+/// is a few kilobytes; a MiB is generous. The same cap and helpers serve
+/// the local usage cache.
 pub(crate) const MAX_CREDENTIAL_BYTES: usize = 1024 * 1024;
 
 /// Variables a credential subprocess may see. Wrappers (PATH), XDG, locale,
@@ -67,15 +72,15 @@ pub enum Error {
     #[allow(dead_code)]
     #[error("failed to get the user state directory")]
     StateDir,
-    #[error("cannot read credentials from {path}")]
+    #[error("cannot read {path}")]
     Read {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
-    #[error("invalid credentials JSON in {path}")]
+    #[error("invalid JSON in {path}")]
     Json { path: PathBuf },
-    #[error("credentials in {path} exceed {MAX_CREDENTIAL_BYTES} bytes")]
+    #[error("{path} exceeds {MAX_CREDENTIAL_BYTES} bytes")]
     Oversized { path: PathBuf },
     #[error("credential command {command} timed out")]
     CommandTimeout { command: PathBuf },
@@ -204,7 +209,7 @@ fn executable_file(path: &Path) -> bool {
     }
 }
 
-/// Read and parse a credential JSON file, capped at `MAX_CREDENTIAL_BYTES`.
+/// Read and parse a capped JSON file (credential stores, the usage cache).
 /// `Ok(None)` when the file does not exist.
 pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Error> {
     let mut file = match fs::File::open(path) {

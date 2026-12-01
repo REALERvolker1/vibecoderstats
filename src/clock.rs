@@ -20,9 +20,17 @@ pub fn init_locale() {
 pub fn format(reset: &Reset) -> Option<String> {
     let seconds = match reset {
         Reset::UnixSeconds(seconds) => i64::try_from(*seconds).ok()?,
-        Reset::Timestamp(value) => parse_timestamp(value)?,
+        Reset::Timestamp(value) => unix_string_or_timestamp(value)?,
     };
     format_local(seconds)
+}
+
+/// Some providers stringify their unix timestamps; recognize those before
+/// trying ISO 8601. An all-digit string cannot be an ISO timestamp, so
+/// the discrimination is exact.
+fn unix_string_or_timestamp(value: &str) -> Option<i64> {
+    let value = value.trim();
+    value.parse::<i64>().ok().or_else(|| parse_timestamp(value))
 }
 
 fn format_local(seconds: i64) -> Option<String> {
@@ -206,6 +214,11 @@ mod tests {
         }
         assert_eq!(
             format(&Reset::UnixSeconds(NOV_2_2026_UTC as u64)).as_deref(),
+            Some("11/02/26 00:00:00")
+        );
+        // A stringified unix timestamp is recognized as one.
+        assert_eq!(
+            format(&Reset::Timestamp("1793577600".into())).as_deref(),
             Some("11/02/26 00:00:00")
         );
     }
