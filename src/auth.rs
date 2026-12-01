@@ -27,10 +27,7 @@ fn variable(name: &str) -> Option<String> {
 }
 
 fn home() -> Result<PathBuf, String> {
-    env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .ok_or_else(|| "HOME is not set; provide credentials through the environment".into())
+    dirs::home_dir().ok_or_else(|| "Failed to get home directory".to_owned())
 }
 
 fn directory(variable: &str, default: &str) -> Result<PathBuf, String> {
@@ -154,7 +151,8 @@ async fn opencode(executable: &Path) -> Result<Option<Credentials>, String> {
         }
         return Ok(None);
     }
-    let data = directory("XDG_DATA_HOME", ".local/share")?;
+    // TODO: is it data_dir or data_local_dir? Which does opencode use on Windows?
+    let data = dirs::data_dir().ok_or_else(|| "Failed to get user data dir".to_owned())?;
     let Some(mut entries) =
         read_json::<BTreeMap<String, OpenCredential>>(&data.join("opencode/auth.json"))?
     else {

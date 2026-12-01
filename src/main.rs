@@ -1,4 +1,5 @@
 mod auth;
+mod backend;
 #[cfg(unix)]
 mod clock;
 mod output;
@@ -11,10 +12,7 @@ use std::{env, process::ExitCode, time::Duration};
 use usage::Window;
 
 #[derive(Parser, Debug)]
-#[command(
-    version,
-    about = "Query installed coding assistants' subscription usage limits"
-)]
+#[command(version, about, long_about = None)]
 struct Cli {
     /// Providers to query; defaults to all. Repeat or separate with commas.
     #[arg(short, long, value_enum, value_delimiter = ',', num_args = 1..)]
@@ -24,6 +22,7 @@ struct Cli {
     window: Vec<Window>,
     #[arg(short, long, value_enum, default_value = "pretty")]
     format: Format,
+    pretty_format: output::ThemeSelection
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -47,6 +46,45 @@ fn selection<T: Copy + PartialEq>(values: Vec<T>, defaults: &[T]) -> Vec<T> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_ansi(if std::env::var_os("NO_COLOR").is_some() {
+            false // https://no-color.org
+        } else if std::env::var_os("FORCE_COLOR").is_some() {
+            true // https://force-color.org
+        } else {
+            std::io::IsTerminal::is_terminal(&std::io::stderr())
+        })
+        .with_writer(std::io::stderr)
+        .with_span_events(tracing_subscriber::fmt::format::FmtSpan::FULL)
+        .with_env_filter({
+            let b = tracing_subscriber::EnvFilter::builder().with_default_directive(
+                if cfg!(debug_assertions) {
+                    tracing::Level::DEBUG
+                } else {
+                    tracing::Level::WARN
+                }
+                .into(),
+            );
+            if cfg!(debug_assertions) {
+                if std::env::var_os("RUST_LOG").is_some() {
+                    // ostensibly the user knows what they're doing in dev
+                    b.from_env().expect("Bad user-provided level filter")
+                } else {
+                    // ostensibly we know what we're doing
+                    b.parse(concat!("info,", env!("CARGO_PKG_NAME"), "=debug"))
+                        .expect("Bad hardcoded level filter")
+                }
+            } else {
+                b.from_env_lossy()
+            }
+        })
+        .with_target(true)
+        .with_thread_names(true)
+        .with_level(true)
+        .init();
+    #[cfg(debug_assertions)]
+    tracing::debug!("Debug build, tracing init");
+
     let cli = Cli::parse();
     #[cfg(unix)]
     clock::init_locale();
