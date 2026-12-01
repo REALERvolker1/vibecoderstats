@@ -7,8 +7,9 @@
 use super::{HttpError, Init, Provider, get_json};
 use crate::{
     auth::{self, codex::Credentials},
-    usage::{self, Reset, UsageWindow, Window},
+    usage::{self, Reset, UsageWindows, Window},
 };
+use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use std::{ffi::OsStr, time::Duration};
 use tokio::{
@@ -89,7 +90,7 @@ impl Provider for Codex {
         })
     }
 
-    async fn query_limits(&mut self) -> Result<Box<[UsageWindow]>, Self::Error> {
+    async fn query_limits(&mut self) -> Result<UsageWindows, Self::Error> {
         // The app-server is the supported interface: Codex owns its
         // credential refresh and we never touch the token. The HTTP
         // endpoint remains the fallback for Codex versions without it.
@@ -107,7 +108,11 @@ impl Provider for Codex {
         let Some(credentials) = self.credentials.as_ref() else {
             return Err(Error::Absent);
         };
-        let mut request = self.client.get(USAGE_URL).bearer_auth(&credentials.token);
+        // The one place the Codex token is exposed: building the request.
+        let mut request = self
+            .client
+            .get(USAGE_URL)
+            .bearer_auth(credentials.token.expose_secret());
         if let Some(account) = &credentials.account {
             request = request.header("chatgpt-account-id", account);
         }
@@ -161,7 +166,7 @@ impl AppServer {
     }
 
     /// The whole exchange: initialize, confirm, then read the rate limits.
-    async fn rate_limits(&mut self) -> Result<Box<[UsageWindow]>, Error> {
+    async fn rate_limits(&mut self) -> Result<UsageWindows, Error> {
         let exchange = async {
             write_message(
                 self.stdin(),
@@ -349,8 +354,8 @@ fn window_from_minutes(mins: u64) -> Option<Window> {
     }
 }
 
-fn app_limits(payload: AppRateLimits) -> Result<Box<[UsageWindow]>, Error> {
-    let mut result = Vec::new();
+fn app_limits(payload: AppRateLimits) -> Result<UsageWindows, Error> {
+    let mut result = UsageWindows::new();
     // The app-server reports the account's own limits; limitId names it.
     let name = payload.limit_id.unwrap_or_else(|| "account".into());
     for value in [payload.primary, payload.secondary].into_iter().flatten() {
@@ -363,7 +368,7 @@ fn app_limits(payload: AppRateLimits) -> Result<Box<[UsageWindow]>, Error> {
             )?);
         }
     }
-    Ok(result.into_boxed_slice())
+    Ok(result)
 }
 
 #[derive(Deserialize)]
@@ -411,8 +416,8 @@ fn window_from_seconds(seconds: u64) -> Option<Window> {
     }
 }
 
-fn codex(payload: CodexUsage) -> Result<Box<[UsageWindow]>, Error> {
-    let mut result = Vec::new();
+fn codex(payload: CodexUsage) -> Result<UsageWindows, Error> {
+    let mut result = UsageWindows::new();
     let limits = std::iter::once(("account".to_owned(), payload.rate_limit)).chain(
         payload
             .additional_rate_limits
@@ -441,7 +446,7 @@ fn codex(payload: CodexUsage) -> Result<Box<[UsageWindow]>, Error> {
             }
         }
     }
-    Ok(result.into_boxed_slice())
+    Ok(result)
 }
 
 #[cfg(test)]

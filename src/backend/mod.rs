@@ -9,7 +9,7 @@ pub mod ollama_cloud;
 pub mod openai;
 pub mod opencode;
 
-use crate::{auth::Env, usage::UsageWindow};
+use crate::{auth::Env, usage::UsageWindows};
 use serde::de::DeserializeOwned;
 use std::ffi::OsString;
 
@@ -35,7 +35,7 @@ pub trait Provider: Sized {
     /// Starts provider-specific stuff
     fn init(params: Self::InitArgs) -> impl Future<Output = Result<Self, Self::Error>>;
     /// Runs the limit query
-    fn query_limits(&mut self) -> impl Future<Output = Result<Box<[UsageWindow]>, Self::Error>>;
+    fn query_limits(&mut self) -> impl Future<Output = Result<UsageWindows, Self::Error>>;
     /// Called before the provider is dropped, to allow time to gracefully
     /// exit, deauth, etc.
     fn close(&mut self) -> impl Future<Output = Result<(), Self::Error>>;

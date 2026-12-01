@@ -5,13 +5,14 @@
 //! parsed and dropped here, never printed or logged.
 
 use super::{Env, Error as AuthError, find_executable, read_json, run_command};
+use secrecy::SecretString;
 use serde::Deserialize;
 use std::{collections::BTreeMap, ffi::OsStr};
 
-/// An OpenCode Go access token. Deliberately neither `Debug` nor
-/// `Serialize`: nothing may accidentally print it.
+/// An OpenCode Go access token. A secret: never `Debug`, never serialized,
+/// and exposing it is an explicit, searchable operation.
 pub struct Credentials {
-    pub token: String,
+    pub token: SecretString,
     pub org: Option<String>,
 }
 
@@ -62,7 +63,10 @@ fn credential(value: OpenCredential) -> Option<Credentials> {
         OpenCredential::Key { key, metadata } => (key, metadata.org_id),
         OpenCredential::Other => return None,
     };
-    (!token.trim().is_empty()).then_some(Credentials { token, org })
+    (!token.trim().is_empty()).then_some(Credentials {
+        token: SecretString::from(token),
+        org,
+    })
 }
 
 /// The first active, usable credential for `integration` in an export.
@@ -79,7 +83,7 @@ fn select(entries: Vec<OpenEntry>, integration: &str) -> Option<Credentials> {
 pub async fn load(env: &Env, path: &OsStr) -> Result<Option<Credentials>, Error> {
     if let Some(token) = env.var("OPENCODE_API_KEY") {
         return Ok(Some(Credentials {
-            token: token.to_owned(),
+            token: SecretString::from(token),
             org: env.var("OPENCODE_ORG_ID").map(str::to_owned),
         }));
     }
@@ -131,6 +135,7 @@ pub async fn load(env: &Env, path: &OsStr) -> Result<Option<Credentials>, Error>
 mod tests {
     use super::*;
     use crate::auth::testing::TempDir;
+    use secrecy::ExposeSecret;
     use std::fs;
 
     #[test]
@@ -143,7 +148,7 @@ mod tests {
         )
         .unwrap();
         let found = select(entries, "opencode").unwrap();
-        assert_eq!(found.token, "current");
+        assert_eq!(found.token.expose_secret(), "current");
         assert_eq!(found.org.as_deref(), Some("workspace"));
     }
 
@@ -157,7 +162,7 @@ mod tests {
         )
         .unwrap();
         let found = select(entries, "opencode-go").unwrap();
-        assert_eq!(found.token, "usable");
+        assert_eq!(found.token.expose_secret(), "usable");
         assert!(select(Vec::new(), "opencode-go").is_none());
     }
 
@@ -175,13 +180,13 @@ mod tests {
         )
         .unwrap();
         let found = load(&env, OsStr::new("")).await.unwrap().unwrap();
-        assert_eq!(found.token, "go");
+        assert_eq!(found.token.expose_secret(), "go");
         assert_eq!(found.org.as_deref(), Some("org"));
 
         // Without the Go integration, the console credential is used.
         fs::write(&auth, r#"{"opencode":{"type":"key","key":"console"}}"#).unwrap();
         let found = load(&env, OsStr::new("")).await.unwrap().unwrap();
-        assert_eq!(found.token, "console");
+        assert_eq!(found.token.expose_secret(), "console");
 
         // Absent on a machine with no binary and no file.
         assert!(fs::remove_file(&auth).is_ok());
@@ -201,7 +206,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(found.token, "env-key");
+        assert_eq!(found.token.expose_secret(), "env-key");
         assert_eq!(found.org.as_deref(), Some("org"));
     }
 }

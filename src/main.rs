@@ -8,6 +8,7 @@ mod usage;
 
 use clap::{Parser, ValueEnum};
 use provider::{Provider, Status};
+use smallvec::SmallVec;
 use std::{env, process::ExitCode, time::Duration};
 use usage::Window;
 
@@ -56,11 +57,12 @@ enum Format {
     Pretty,
 }
 
-fn selection<T: Copy + PartialEq>(values: Vec<T>, defaults: &[T]) -> Vec<T> {
+fn selection<T: Copy + PartialEq>(values: Vec<T>, defaults: &[T]) -> SmallVec<[T; 4]> {
+    // Bounded by the known providers and windows: stays inline.
     if values.is_empty() {
-        return defaults.to_vec();
+        return defaults.iter().copied().collect();
     }
-    let mut selected = Vec::with_capacity(values.len());
+    let mut selected = SmallVec::with_capacity(values.len());
     for value in values {
         if !selected.contains(&value) {
             selected.push(value);
@@ -243,21 +245,25 @@ mod tests {
 
     #[test]
     fn selections_default_or_deduplicate_without_reordering() {
-        assert_eq!(selection(vec![], &Provider::ALL), Provider::ALL);
-        assert_eq!(
-            selection(
-                vec![Provider::Ollama, Provider::Codex, Provider::Ollama],
-                &Provider::ALL
-            ),
-            [Provider::Ollama, Provider::Codex]
+        let all = selection(vec![], &Provider::ALL);
+        assert_eq!(all.as_slice(), Provider::ALL.as_slice());
+        let selected = selection(
+            vec![Provider::Ollama, Provider::Codex, Provider::Ollama],
+            &Provider::ALL,
         );
-        assert_eq!(selection(vec![], &Window::ALL), Window::ALL);
         assert_eq!(
-            selection(
-                vec![Window::Weekly, Window::Monthly, Window::Weekly],
-                &Window::ALL
-            ),
-            [Window::Weekly, Window::Monthly]
+            selected.as_slice(),
+            [Provider::Ollama, Provider::Codex].as_slice()
+        );
+        let all = selection(vec![], &Window::ALL);
+        assert_eq!(all.as_slice(), Window::ALL.as_slice());
+        let selected = selection(
+            vec![Window::Weekly, Window::Monthly, Window::Weekly],
+            &Window::ALL,
+        );
+        assert_eq!(
+            selected.as_slice(),
+            [Window::Weekly, Window::Monthly].as_slice()
         );
     }
 }

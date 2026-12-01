@@ -2,10 +2,11 @@
 
 use crate::{
     backend,
-    usage::{UsageWindow, Window},
+    usage::{UsageWindows, Window},
 };
 use clap::ValueEnum;
 use serde::Serialize;
+use smallvec::SmallVec;
 use std::error::Error as StdError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize)]
@@ -48,7 +49,7 @@ pub enum Status {
 pub struct Report {
     pub provider: Provider,
     pub status: Status,
-    pub windows: Box<[UsageWindow]>,
+    pub windows: UsageWindows,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
@@ -60,7 +61,7 @@ pub async fn query_all(
     init: backend::Init,
     providers: &[Provider],
     windows: &[Window],
-) -> Vec<Report> {
+) -> SmallVec<[Report; 4]> {
     // Spawn every provider before awaiting any: all queries run concurrently,
     // and collecting the handles in order keeps the report order stable.
     // (tokio::join is fixed-arity; per-task spawning also isolates panics.)
@@ -68,11 +69,12 @@ pub async fn query_all(
         .iter()
         .map(|&provider| {
             let init = init.clone();
-            let windows = windows.to_vec();
+            // At most one entry per known window: stays inline.
+            let windows = SmallVec::<[Window; 4]>::from_slice(windows);
             tokio::spawn(async move { query(init, provider, &windows).await })
         })
         .collect();
-    let mut reports = Vec::with_capacity(tasks.len());
+    let mut reports = SmallVec::with_capacity(tasks.len());
     for (provider, task) in providers.iter().copied().zip(tasks) {
         // A panicked task is reported generically: panic payloads can contain
         // credentials, and the sanitized panic hook installed in main keeps
@@ -80,7 +82,7 @@ pub async fn query_all(
         reports.push(task.await.unwrap_or_else(|_| Report {
             provider,
             status: Status::Error,
-            windows: Box::default(),
+            windows: UsageWindows::new(),
             message: Some("Provider query task failed".into()),
         }));
     }
@@ -108,7 +110,7 @@ where
     let mut report = Report {
         provider,
         status: Status::Ok,
-        windows: Box::default(),
+        windows: UsageWindows::new(),
         message: None,
     };
     let mut backend = match B::init(init).await {
@@ -117,6 +119,7 @@ where
     };
     match backend.query_limits().await {
         Ok(found) => {
+            // At most one row per requested window: stays inline.
             report.windows = found
                 .into_iter()
                 .filter(|found| windows.contains(&found.window))
@@ -155,7 +158,7 @@ fn init_failure(provider: Provider, error: &impl StdError, absent: bool) -> Repo
         } else {
             Status::Error
         },
-        windows: Box::default(),
+        windows: UsageWindows::new(),
         message: Some(error.to_string()),
     }
 }

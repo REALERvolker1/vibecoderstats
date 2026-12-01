@@ -4,9 +4,11 @@
 use super::{HttpError, Init, Provider, get_json};
 use crate::{
     auth::{self, ollama::Credentials},
-    usage::{self, Reset, UsageWindow, Window},
+    usage::{self, Reset, UsageWindows, Window},
 };
+use secrecy::ExposeSecret;
 use serde::Deserialize;
+use smallvec::smallvec;
 
 const BALANCE_URL: &str = "https://ollama.com/api/balance";
 
@@ -49,9 +51,13 @@ impl Provider for OllamaCloud {
         })
     }
 
-    async fn query_limits(&mut self) -> Result<Box<[UsageWindow]>, Self::Error> {
+    async fn query_limits(&mut self) -> Result<UsageWindows, Self::Error> {
         let request = match &self.credentials {
-            Credentials::Token(token) => self.client.get(BALANCE_URL).bearer_auth(token),
+            // The one place an Ollama API key is exposed: building the request.
+            Credentials::Token(token) => self
+                .client
+                .get(BALANCE_URL)
+                .bearer_auth(token.expose_secret()),
             Credentials::Key(key) => {
                 let (uri, authorization) =
                     auth::ollama::authorization(key, auth::ollama::timestamp()?)?;
@@ -102,7 +108,7 @@ struct Remaining {
     resets_at: String,
 }
 
-fn ollama(payload: OllamaBalance) -> Result<Box<[UsageWindow]>, Error> {
+fn ollama(payload: OllamaBalance) -> Result<UsageWindows, Error> {
     let windows = match payload.included {
         Included::Credits {
             balance_usd,
@@ -114,9 +120,9 @@ fn ollama(payload: OllamaBalance) -> Result<Box<[UsageWindow]>, Error> {
             }
             if allowance_usd == 0.0 {
                 // No subscription allowance to report.
-                Vec::new()
+                UsageWindows::new()
             } else {
-                vec![usage::meter(
+                smallvec![usage::meter(
                     Window::Monthly,
                     "included credits".into(),
                     ((allowance_usd - balance_usd) / allowance_usd * 100.0).max(0.0),
@@ -138,10 +144,10 @@ fn ollama(payload: OllamaBalance) -> Result<Box<[UsageWindow]>, Error> {
                         Some(Reset::Timestamp(value.resets_at)),
                     )?)
                 })
-                .collect::<Result<Vec<_>, _>>()?
+                .collect::<Result<_, _>>()?
         }
     };
-    Ok(windows.into_boxed_slice())
+    Ok(windows)
 }
 
 #[cfg(test)]

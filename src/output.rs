@@ -5,6 +5,7 @@ use crate::{
     provider::Report,
     usage::{Reset, Window},
 };
+use smallvec::SmallVec;
 use std::fmt::Write as _;
 
 const HEADER: [&str; 4] = ["Provider", "Window", "Usage remaining", "Resets"];
@@ -215,9 +216,11 @@ pub fn pretty(reports: &[Report], windows: &[Window], theme: ThemeSelection) -> 
     // Windows the provider does not expose are omitted entirely: a present
     // window is data, an absent one is absence, and "—" rows carried no
     // information. Providers with no exposed windows contribute no rows.
-    let mut groups: Vec<Vec<Row>> = Vec::new();
+    // A provider has at most one row per requested window (three), and
+    // there are at most four providers: both levels stay inline.
+    let mut groups: SmallVec<[SmallVec<[Row; 3]>; 4]> = SmallVec::new();
     for report in reports {
-        let mut rows = Vec::new();
+        let mut rows: SmallVec<[Row; 3]> = SmallVec::new();
         for window in windows {
             let Some(usage) = report.windows.iter().find(|w| w.window == *window) else {
                 continue;
@@ -258,7 +261,7 @@ pub fn pretty(reports: &[Report], windows: &[Window], theme: ThemeSelection) -> 
     // Everything renders into one buffer sized up front: rules and rows are
     // appended in place rather than built as separate strings.
     let line_width = widths.iter().sum::<usize>() + widths.len() * 3 + 1;
-    let row_count: usize = groups.iter().map(Vec::len).sum();
+    let row_count: usize = groups.iter().map(|group| group.len()).sum();
     let rule_count = 3 + groups.len() - 1;
     let mut out = String::with_capacity(line_width * (row_count + rule_count));
 
@@ -366,7 +369,7 @@ mod tests {
             } else {
                 Status::Ok
             },
-            windows: windows.into_boxed_slice(),
+            windows: windows.into(),
             message: None,
         }
     }

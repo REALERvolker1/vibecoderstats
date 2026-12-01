@@ -4,6 +4,7 @@
 
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
@@ -48,6 +49,11 @@ pub struct UsageWindow {
     pub used_percent: f64,
     pub resets_at: Option<Reset>,
 }
+
+/// A provider's usage windows. Almost always a handful (2–3), occasionally
+/// more with model-specific limits, so the common case stays inline and
+/// rare shapes spill.
+pub type UsageWindows = SmallVec<[UsageWindow; 4]>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

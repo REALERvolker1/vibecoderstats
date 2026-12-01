@@ -4,8 +4,9 @@
 use super::{HttpError, Init, Provider, get_json};
 use crate::{
     auth::{self, opencode::Credentials},
-    usage::{self, Reset, UsageWindow, Window},
+    usage::{self, Reset, UsageWindows, Window},
 };
+use secrecy::ExposeSecret;
 use serde::Deserialize;
 
 // The documented endpoint (OpenCode docs: "usage"); it moved here from
@@ -49,11 +50,12 @@ impl Provider for Opencode {
         })
     }
 
-    async fn query_limits(&mut self) -> Result<Box<[UsageWindow]>, Self::Error> {
+    async fn query_limits(&mut self) -> Result<UsageWindows, Self::Error> {
+        // The one place the OpenCode token is exposed: building the request.
         let mut request = self
             .client
             .get(USAGE_URL)
-            .bearer_auth(&self.credentials.token);
+            .bearer_auth(self.credentials.token.expose_secret());
         if let Some(org) = &self.credentials.org {
             request = request.header("x-opencode-org-id", org);
         }
@@ -88,8 +90,8 @@ struct OpenMeter {
 
 /// OpenCode's fixed schema maps one-to-one onto windows: rolling is the
 /// 5-hour allowance, and the name is always the Go plan.
-fn opencode(payload: OpenUsage) -> Result<Box<[UsageWindow]>, Error> {
-    let windows: Vec<UsageWindow> = [
+fn opencode(payload: OpenUsage) -> Result<UsageWindows, Error> {
+    let windows: UsageWindows = [
         (Window::FiveHour, payload.usage.rolling),
         (Window::Weekly, payload.usage.weekly),
         (Window::Monthly, payload.usage.monthly),
@@ -105,8 +107,8 @@ fn opencode(payload: OpenUsage) -> Result<Box<[UsageWindow]>, Error> {
             )
         })
     })
-    .collect::<Result<Vec<_>, _>>()?;
-    Ok(windows.into_boxed_slice())
+    .collect::<Result<_, _>>()?;
+    Ok(windows)
 }
 
 #[cfg(test)]

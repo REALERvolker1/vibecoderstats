@@ -14,8 +14,10 @@
 use super::{Init, Provider};
 use crate::{
     auth::{self, Env},
-    usage::{self, UsageWindow, Window},
+    usage::{self, UsageWindow, UsageWindows, Window},
 };
+#[cfg(feature = "claude-oauth")]
+use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -97,7 +99,7 @@ impl Provider for Claude {
         })
     }
 
-    async fn query_limits(&mut self) -> Result<Box<[UsageWindow]>, Self::Error> {
+    async fn query_limits(&mut self) -> Result<UsageWindows, Self::Error> {
         #[cfg(feature = "claude-oauth")]
         if let Some(credentials) = self.credentials.as_ref() {
             match query_oauth(&self.client, credentials).await {
@@ -114,7 +116,7 @@ impl Provider for Claude {
             // init guarantees at least one source; unreachable in practice.
             return Err(Error::Absent);
         };
-        Ok(cache.windows.clone().into_boxed_slice())
+        Ok(cache.windows.clone().into())
     }
 
     async fn close(&mut self) -> Result<(), Self::Error> {
@@ -127,11 +129,12 @@ impl Provider for Claude {
 async fn query_oauth(
     client: &reqwest::Client,
     credentials: &auth::claude::Credentials,
-) -> Result<Box<[UsageWindow]>, Error> {
+) -> Result<UsageWindows, Error> {
     let payload = super::get_json::<BTreeMap<String, serde_json::Value>>(
+        // The one place the Claude token is exposed: building the request.
         client
             .get(USAGE_URL)
-            .bearer_auth(&credentials.token)
+            .bearer_auth(credentials.token.expose_secret())
             .header("anthropic-beta", "oauth-2025-04-20"),
     )
     .await?;
@@ -159,8 +162,8 @@ fn window_from_key(key: &str) -> Option<Window> {
 }
 
 #[cfg(feature = "claude-oauth")]
-fn claude(payload: BTreeMap<String, serde_json::Value>) -> Result<Box<[UsageWindow]>, Error> {
-    let mut result = Vec::new();
+fn claude(payload: BTreeMap<String, serde_json::Value>) -> Result<UsageWindows, Error> {
+    let mut result = UsageWindows::new();
     for (name, value) in payload {
         let Some(window) = window_from_key(&name) else {
             continue;
@@ -176,7 +179,7 @@ fn claude(payload: BTreeMap<String, serde_json::Value>) -> Result<Box<[UsageWind
             value.resets_at.map(crate::usage::Reset::Timestamp),
         )?);
     }
-    Ok(result.into_boxed_slice())
+    Ok(result)
 }
 
 #[derive(Deserialize)]
@@ -198,9 +201,9 @@ struct StatusLimit {
 /// reports. The statusline only supplies these after Claude Code's own
 /// first API response, so the cache lags reality; running this from the
 /// statusline is what keeps it fresh.
-pub fn ingest_statusline(bytes: &[u8], env: &Env) -> Result<Box<[UsageWindow]>, Error> {
+pub fn ingest_statusline(bytes: &[u8], env: &Env) -> Result<UsageWindows, Error> {
     let payload: Statusline = serde_json::from_slice(bytes).map_err(|_| Error::Statusline)?;
-    let mut result = Vec::new();
+    let mut result = UsageWindows::new();
     for (name, value) in payload.rate_limits {
         // Non-window entries (feature flags and the like) are skipped
         // before parsing, the same way the OAuth path does.
@@ -215,7 +218,7 @@ pub fn ingest_statusline(bytes: &[u8], env: &Env) -> Result<Box<[UsageWindow]>, 
             )?);
         }
     }
-    let windows = result.into_boxed_slice();
+    let windows = result;
     write_cache(env, &windows)?;
     tracing::info!(windows = windows.len(), "cached claude statusline usage");
     Ok(windows)

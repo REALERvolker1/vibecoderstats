@@ -4,15 +4,16 @@
 #[cfg(target_os = "macos")]
 use super::run_command;
 use super::{Env, Error as AuthError, read_json};
+use secrecy::SecretString;
 use serde::Deserialize;
 use std::ffi::OsStr;
 #[cfg(target_os = "macos")]
 use std::path::Path;
 
-/// A Claude subscription OAuth token. Deliberately neither `Debug` nor
-/// `Serialize`: nothing may accidentally print it.
+/// A Claude subscription OAuth token. A secret: never `Debug`, never
+/// serialized, and exposing it is an explicit, searchable operation.
 pub struct Credentials {
-    pub token: String,
+    pub token: SecretString,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -43,7 +44,7 @@ pub async fn load(env: &Env, path: &OsStr) -> Result<Option<Credentials>, Error>
     let _ = path;
     if let Some(token) = env.var("CLAUDE_CODE_OAUTH_TOKEN") {
         return Ok(Some(Credentials {
-            token: token.to_owned(),
+            token: SecretString::from(token),
         }));
     }
     let mut config = env.directory("CLAUDE_CONFIG_DIR", ".claude")?;
@@ -63,7 +64,7 @@ fn oauth(saved: ClaudeAuth) -> Option<Credentials> {
         .oauth
         .filter(|oauth| !oauth.access_token.is_empty())
         .map(|oauth| Credentials {
-            token: oauth.access_token,
+            token: SecretString::from(oauth.access_token),
         })
 }
 
@@ -94,6 +95,7 @@ async fn keychain(env: &Env, path: &OsStr) -> Result<Option<Credentials>, Error>
 mod tests {
     use super::*;
     use crate::auth::testing::TempDir;
+    use secrecy::ExposeSecret;
     use std::fs;
 
     #[tokio::test(flavor = "current_thread")]
@@ -106,7 +108,7 @@ mod tests {
             None,
         );
         let credentials = load(&env, OsStr::new("")).await.unwrap().unwrap();
-        assert_eq!(credentials.token, "env-token");
+        assert_eq!(credentials.token.expose_secret(), "env-token");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -122,7 +124,7 @@ mod tests {
         path.push(".credentials.json");
         fs::write(&path, r#"{"claudeAiOauth":{"accessToken":"saved-token"}}"#).unwrap();
         let credentials = load(&env, OsStr::new("")).await.unwrap().unwrap();
-        assert_eq!(credentials.token, "saved-token");
+        assert_eq!(credentials.token.expose_secret(), "saved-token");
 
         // An empty token counts as signed out.
         fs::write(&path, r#"{"claudeAiOauth":{"accessToken":""}}"#).unwrap();

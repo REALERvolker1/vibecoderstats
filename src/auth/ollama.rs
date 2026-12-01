@@ -2,12 +2,13 @@
 //! Ed25519 key Ollama itself uses for SSH-signed requests.
 
 use super::{Env, Error as AuthError};
+use secrecy::SecretString;
 use ssh_key::private::KeypairData;
 
-/// Ollama Cloud credentials. Deliberately not `Debug`: the token is a
-/// secret, and the key can produce signatures.
+/// Ollama Cloud credentials. The token is a secret; the key stays boxed
+/// since it is a signing capability, and neither is ever `Debug`.
 pub enum Credentials {
-    Token(String),
+    Token(SecretString),
     Key(Box<ssh_key::PrivateKey>),
 }
 
@@ -35,7 +36,7 @@ pub enum Error {
 
 pub fn load(env: &Env) -> Result<Option<Credentials>, Error> {
     if let Some(token) = env.var("OLLAMA_API_KEY") {
-        return Ok(Some(Credentials::Token(token.to_owned())));
+        return Ok(Some(Credentials::Token(SecretString::from(token))));
     }
     let mut path = env.home()?.to_owned();
     // Reuse the owned buffer rather than allocating a second path.
@@ -108,6 +109,7 @@ mod tests {
     use super::*;
     use crate::auth::testing::TempDir;
     use base64::{Engine, engine::general_purpose::STANDARD};
+    use secrecy::ExposeSecret;
     use signature::Verifier;
     use std::fs;
 
@@ -192,7 +194,7 @@ mod tests {
             None,
         );
         match load(&env).unwrap().unwrap() {
-            Credentials::Token(token) => assert_eq!(token, "env-token"),
+            Credentials::Token(token) => assert_eq!(token.expose_secret(), "env-token"),
             Credentials::Key(_) => panic!("environment key must win"),
         }
     }
