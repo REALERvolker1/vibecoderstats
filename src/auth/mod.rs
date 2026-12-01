@@ -168,7 +168,7 @@ impl Env {
 
     /// The variables a credential subprocess for the provider named by
     /// `prefix` (e.g. `OPENCODE_`) may see beyond `SUBPROCESS_ENV`.
-    fn subprocess_env(&self, prefix: &str) -> impl Iterator<Item = (&str, &str)> {
+    pub(crate) fn subprocess_env(&self, prefix: &str) -> impl Iterator<Item = (&str, &str)> {
         self.inner
             .vars
             .iter()

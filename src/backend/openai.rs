@@ -1,18 +1,32 @@
-//! Codex usage over ChatGPT's backend API, using the OAuth token Codex
-//! itself saves at login.
+//! Codex usage, preferring the officially supported Codex App Server
+//! (newline-delimited JSON-RPC over its stdio) so that Codex refreshes its
+//! own tokens and this tool never needs to read them. The direct HTTP
+//! request with Codex's saved token stays as a fallback for installations
+//! without the app server.
 
 use super::{HttpError, Init, Provider, get_json};
 use crate::{
     auth::{self, codex::Credentials},
     usage::{self, Reset, UsageWindow, Window},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::{ffi::OsStr, time::Duration};
+use tokio::{
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout, Command},
+};
 
 const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
+/// The whole app-server exchange is local IPC; anything slower is broken.
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Grace period for the app-server to exit on stdin close before the
+/// kill-on-drop backstop takes over.
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct Codex {
     client: reqwest::Client,
-    credentials: Credentials,
+    credentials: Option<Credentials>,
+    app_server: Option<AppServer>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -27,6 +41,26 @@ pub enum Error {
     Http(#[from] HttpError),
     #[error(transparent)]
     Usage(#[from] usage::Error),
+    #[error("codex app-server: {0}")]
+    AppServer(#[from] AppServerError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AppServerError {
+    #[error("timed out")]
+    Timeout,
+    #[error("connection closed unexpectedly")]
+    Closed,
+    #[error("malformed response")]
+    Malformed,
+    #[error("oversized response")]
+    Oversized,
+    #[error("initialization rejected")]
+    Initialize,
+    #[error("request rejected")]
+    Request,
+    #[error("unexpected rate limit shape")]
+    Limits,
 }
 
 impl Provider for Codex {
@@ -38,30 +72,298 @@ impl Provider for Codex {
     }
 
     async fn init(init: Self::InitArgs) -> Result<Self, Self::Error> {
-        let Some(credentials) = auth::codex::load(&init.env)? else {
+        // The HTTP fallback runs on saved credentials alone; the app-server
+        // needs the CLI. Either is enough.
+        let credentials = auth::codex::load(&init.env)?;
+        let app_server = AppServer::spawn(&init.env, &init.path).await;
+        if credentials.is_none() && app_server.is_none() {
             return Err(Error::Absent);
-        };
+        }
+        if app_server.is_some() {
+            tracing::debug!("codex app-server available");
+        }
         Ok(Self {
             client: init.client,
             credentials,
+            app_server,
         })
     }
 
     async fn query_limits(&mut self) -> Result<Box<[UsageWindow]>, Self::Error> {
-        let mut request = self
-            .client
-            .get(USAGE_URL)
-            .bearer_auth(&self.credentials.token);
-        if let Some(account) = &self.credentials.account {
+        // The app-server is the supported interface: Codex owns its
+        // credential refresh and we never touch the token. The HTTP
+        // endpoint remains the fallback for Codex versions without it.
+        if let Some(app_server) = self.app_server.as_mut() {
+            match app_server.rate_limits().await {
+                Ok(windows) => return Ok(windows),
+                Err(error) => {
+                    if self.credentials.is_none() {
+                        return Err(error);
+                    }
+                    tracing::warn!(error = %error, "app-server query failed; falling back to the HTTP usage endpoint");
+                }
+            }
+        }
+        let Some(credentials) = self.credentials.as_ref() else {
+            return Err(Error::Absent);
+        };
+        let mut request = self.client.get(USAGE_URL).bearer_auth(&credentials.token);
+        if let Some(account) = &credentials.account {
             request = request.header("chatgpt-account-id", account);
         }
         codex(get_json(request).await?)
     }
 
     async fn close(&mut self) -> Result<(), Self::Error> {
-        // HTTP only: nothing to shut down.
+        if let Some(app_server) = self.app_server.as_mut() {
+            app_server.shutdown().await;
+        }
         Ok(())
     }
+}
+
+/// A running `codex app-server` child with its stdio attached.
+struct AppServer {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl AppServer {
+    /// Spawn the app-server with the same sanitized environment as every
+    /// other credential subprocess. A spawn failure is not an error: the
+    /// HTTP fallback (or absence) covers it.
+    async fn spawn(env: &auth::Env, path: &OsStr) -> Option<Self> {
+        let executable = auth::find_executable("codex", path)?;
+        let mut command = Command::new(&executable);
+        command
+            .args(["app-server"])
+            .kill_on_drop(true)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .env_clear()
+            .env("PATH", path);
+        for (name, value) in env.subprocess_env("CODEX_") {
+            command.env(name, value);
+        }
+        match command.spawn() {
+            Ok(mut child) => Some(Self {
+                stdin: child.stdin.take(),
+                stdout: BufReader::new(child.stdout.take()?),
+                child,
+            }),
+            Err(error) => {
+                tracing::debug!(error = %error, "could not start codex app-server");
+                None
+            }
+        }
+    }
+
+    /// The whole exchange: initialize, confirm, then read the rate limits.
+    async fn rate_limits(&mut self) -> Result<Box<[UsageWindow]>, Error> {
+        let exchange = async {
+            write_message(
+                self.stdin(),
+                Rpc::new(
+                    "initialize",
+                    Some(serde_json::json!({
+                        "clientInfo": {
+                            "name": env!("CARGO_PKG_NAME"),
+                            "version": env!("CARGO_PKG_VERSION"),
+                        }
+                    })),
+                )
+                .line(),
+            )
+            .await?;
+            self.wait_response(0).await?;
+            // The initialized notification and the rate-limit request.
+            write_message(self.stdin(), r#"{"method":"initialized"}"#).await?;
+            write_message(
+                self.stdin(),
+                Rpc::new("account/rateLimits/read", None).line(),
+            )
+            .await?;
+            let response = self.wait_response(1).await?;
+            app_limits(rate_limits_payload(&response)?)
+        };
+        tokio::time::timeout(EXCHANGE_TIMEOUT, exchange)
+            .await
+            .map_err(|_| AppServerError::Timeout)?
+    }
+
+    fn stdin(&mut self) -> &mut ChildStdin {
+        self.stdin.as_mut().expect("stdin held until shutdown")
+    }
+
+    /// Read lines until the response with `id` arrives, skipping the
+    /// server's notifications and logs. JSON-RPC errors become protocol
+    /// errors; payloads stay unparsed until the caller knows their shape.
+    async fn wait_response(&mut self, id: u64) -> Result<serde_json::Value, AppServerError> {
+        let mut message = Vec::new();
+        loop {
+            if !read_message(&mut self.stdout, &mut message).await? {
+                return Err(AppServerError::Closed);
+            }
+            let value: serde_json::Value =
+                serde_json::from_slice(&message).map_err(|_| AppServerError::Malformed)?;
+            if value.get("id").and_then(serde_json::Value::as_u64) != Some(id) {
+                continue;
+            }
+            if value.get("error").is_some() {
+                return Err(match id {
+                    0 => AppServerError::Initialize,
+                    _ => AppServerError::Request,
+                });
+            }
+            return Ok(value);
+        }
+    }
+
+    /// Closing stdin is the documented way to ask the app-server to exit;
+    /// kill-on-drop remains the backstop.
+    async fn shutdown(&mut self) {
+        drop(self.stdin.take());
+        if tokio::time::timeout(SHUTDOWN_TIMEOUT, self.child.wait())
+            .await
+            .is_err()
+        {
+            tracing::debug!("codex app-server did not exit in time; killing");
+            let _ = self.child.start_kill();
+        }
+    }
+}
+
+/// One JSON-RPC message. Notifications omit the id.
+struct Rpc {
+    line: String,
+}
+
+impl Rpc {
+    fn new(method: &str, params: Option<serde_json::Value>) -> Self {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            method: &'a str,
+            id: u64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            params: Option<serde_json::Value>,
+        }
+        // Request ids only need to be unique within this short exchange.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let line = serde_json::to_string(&Wire { method, id, params }).expect("serializable rpc");
+        Self { line }
+    }
+
+    fn line(&self) -> &str {
+        &self.line
+    }
+}
+
+async fn write_message(stdin: &mut ChildStdin, message: &str) -> Result<(), AppServerError> {
+    stdin
+        .write_all(message.as_bytes())
+        .await
+        .map_err(|_| AppServerError::Closed)?;
+    stdin
+        .write_all(b"\n")
+        .await
+        .map_err(|_| AppServerError::Closed)?;
+    stdin.flush().await.map_err(|_| AppServerError::Closed)
+}
+
+/// Read one newline-delimited message into `message`, bounded so a broken
+/// server cannot stream us an unbounded line. `Ok(false)` on EOF.
+async fn read_message(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    message: &mut Vec<u8>,
+) -> Result<bool, AppServerError> {
+    message.clear();
+    loop {
+        let available = reader
+            .fill_buf()
+            .await
+            .map_err(|_| AppServerError::Closed)?;
+        if available.is_empty() {
+            return Ok(false);
+        }
+        match available.iter().position(|byte| *byte == b'\n') {
+            Some(index) => {
+                message.extend_from_slice(&available[..index]);
+                if message.len() > super::MAX_RESPONSE_BYTES {
+                    return Err(AppServerError::Oversized);
+                }
+                let used = index + 1;
+                reader.consume(used);
+                message.pop_if(|byte| *byte == b'\r');
+                return Ok(true);
+            }
+            None => {
+                let used = available.len();
+                message.extend_from_slice(available);
+                reader.consume(used);
+                if message.len() > super::MAX_RESPONSE_BYTES {
+                    return Err(AppServerError::Oversized);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AppRateLimits {
+    #[serde(default)]
+    limit_id: Option<String>,
+    primary: Option<AppLimit>,
+    secondary: Option<AppLimit>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AppLimit {
+    used_percent: f64,
+    window_duration_mins: u64,
+    resets_at: Option<u64>,
+}
+
+/// The response envelope's rate-limits payload.
+fn rate_limits_payload(response: &serde_json::Value) -> Result<AppRateLimits, AppServerError> {
+    let payload = response
+        .get("result")
+        .and_then(|result| result.get("rateLimits"))
+        .cloned()
+        .ok_or(AppServerError::Limits)?;
+    serde_json::from_value(payload).map_err(|_| AppServerError::Limits)
+}
+
+/// Classify windows by their duration in minutes, not by their
+/// primary/secondary position.
+fn window_from_minutes(mins: u64) -> Option<Window> {
+    match mins {
+        300 => Some(Window::FiveHour),
+        10_080 => Some(Window::Weekly),
+        40_320..=44_640 => Some(Window::Monthly),
+        _ => None,
+    }
+}
+
+fn app_limits(payload: AppRateLimits) -> Result<Box<[UsageWindow]>, Error> {
+    let mut result = Vec::new();
+    // The app-server reports the account's own limits; limitId names it.
+    let name = payload.limit_id.unwrap_or_else(|| "account".into());
+    for value in [payload.primary, payload.secondary].into_iter().flatten() {
+        if let Some(window) = window_from_minutes(value.window_duration_mins) {
+            result.push(usage::meter(
+                window,
+                name.clone(),
+                value.used_percent,
+                value.resets_at.map(Reset::UnixSeconds),
+            )?);
+        }
+    }
+    Ok(result.into_boxed_slice())
 }
 
 #[derive(Deserialize)]
@@ -97,9 +399,9 @@ struct CodexMeter {
     reset_at: Option<u64>,
 }
 
-/// Classify windows by their duration, not by their primary/secondary
-/// position: the account limit and model-specific limits put whichever
-/// window they like in either slot.
+/// Classify HTTP windows by their duration in seconds, not by their
+/// primary/secondary position: the account limit and model-specific limits
+/// put whichever window they like in either slot.
 fn window_from_seconds(seconds: u64) -> Option<Window> {
     match seconds {
         18_000 => Some(Window::FiveHour),
@@ -146,6 +448,7 @@ fn codex(payload: CodexUsage) -> Result<Box<[UsageWindow]>, Error> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use tokio::io::duplex;
 
     #[test]
     fn classifies_by_duration_not_primary_secondary_position() {
@@ -163,6 +466,65 @@ mod tests {
         assert_eq!(windows[0].window, Window::Weekly);
         assert_eq!(windows[1].window, Window::FiveHour);
         assert!(!windows.iter().any(|w| w.window == Window::Monthly));
+    }
+
+    #[test]
+    fn app_server_limits_map_by_minutes() {
+        let payload = rate_limits_payload(&json!({
+            "id": 1,
+            "result": {"rateLimits": {
+                "limitId": "codex",
+                "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 1796168094},
+                "secondary": {"usedPercent": 16, "windowDurationMins": 10080, "resetsAt": 1796740494}
+            }}
+        }))
+        .unwrap();
+        let windows = app_limits(payload).unwrap();
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].window, Window::FiveHour);
+        assert_eq!(windows[0].name, "codex");
+        assert_eq!(windows[1].window, Window::Weekly);
+        assert!(rate_limits_payload(&json!({"id": 1, "result": {}})).is_err());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn message_reads_split_on_newlines_and_are_bounded() {
+        let (mut server, client) = duplex(64);
+        server
+            .write_all(b"{\"a\":1}\r\n{\"b\":2}\n{\"c\":3}")
+            .await
+            .unwrap();
+        let mut reader = BufReader::new(client);
+        let mut message = Vec::new();
+        assert!(read_message(&mut reader, &mut message).await.unwrap());
+        assert_eq!(message, br#"{"a":1}"#);
+        assert!(read_message(&mut reader, &mut message).await.unwrap());
+        assert_eq!(message, br#"{"b":2}"#);
+        // The trailing fragment has no newline; only the writer closing ends
+        // it, and the partial bytes are discarded rather than surfaced as a
+        // message.
+        drop(server);
+        assert!(!read_message(&mut reader, &mut message).await.unwrap());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn oversized_messages_are_rejected() {
+        let (mut server, client) = duplex(64);
+        // A stream of non-newline bytes past the cap must not be buffered
+        // whole. The writer is its own task: the duplex is far smaller than
+        // the stream, so writing and reading must interleave.
+        let writer = tokio::spawn(async move {
+            let mut filler = vec![b'x'; super::super::MAX_RESPONSE_BYTES + 1];
+            filler.push(b'\n');
+            server.write_all(&filler).await.unwrap();
+        });
+        let mut reader = BufReader::new(client);
+        let mut message = Vec::new();
+        assert!(matches!(
+            read_message(&mut reader, &mut message).await.unwrap_err(),
+            AppServerError::Oversized
+        ));
+        writer.abort();
     }
 
     #[test]
