@@ -6,6 +6,8 @@ mod openai;
 mod opencode;
 
 /// Common provider interface, to be used by the runtime
+// Temporary: unused until the backend implementations land; removed then.
+#[allow(dead_code)]
 pub trait Provider: Sized {
     type Error: std::error::Error;
     type InitArgs;

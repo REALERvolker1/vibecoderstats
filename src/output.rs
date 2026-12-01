@@ -5,129 +5,36 @@ use crate::{
     provider::Report,
     usage::{Reset, Window},
 };
+use std::fmt::Write as _;
 
 const HEADER: [&str; 4] = ["Provider", "Window", "Usage remaining", "Resets"];
-const METER_WIDTH: usize = 10; // TODO: Calculate from term size
-// TODO: clamp provider text with term size similarly
-// TODO: clamp timestamps with term size
+const NOT_EXPOSED: &str = "Not Exposed";
+/// Assumed width when output is not a terminal (pipes, tests). Matches the
+/// classic terminal default.
+const DEFAULT_TERM_COLS: usize = 80;
+const METER_WIDTH: usize = 10;
+const MIN_METER_WIDTH: usize = 3;
+/// Width of a fully-labeled meter cell (`[##########] 100%`) beyond the
+/// meter bar itself: both end glyphs, one space, and `100%`.
+const METER_CELL_OVERHEAD: usize = 7;
+const MIN_NAME_WIDTH: usize = 8;
+const MIN_RESETS_WIDTH: usize = 4;
+const COLS: usize = HEADER.len();
+const PROVIDER_COL: usize = 0;
+const NAME_COL: usize = 1;
+const METER_COL: usize = 2;
+const RESETS_COL: usize = 3;
 
-/// returns (y, x) window size coords
-fn get_window_size_rows_cols() -> std::io::Result<(usize, usize)> {
-    #[cfg(not(unix))] // TODO: cross-platform support
-    return Ok((120, 80));
-    #[cfg(unix)]
-    {
-        // Source - https://stackoverflow.com/a/1022961
-        // Posted by user36457, modified by community. See post 'Timeline' for change history
-        // Retrieved 2026-12-01, License - CC BY-SA 3.0
-        let mut w: libc::winsize = libc::winsize::default();
-        // SAFETY: we own ptr w, and we probably aren't using stdout right now
-        let res = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &raw mut w) };
-        if res == -1 {
-            // -1 is the only error value according to ioctl(3p)
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok((w.ws_row as _, w.ws_col as _))
-    }
-}
-
-pub fn pretty(reports: &[Report], windows: &[Window], theme: ThemeSelection) -> String {
-    let theme = theme.theme();
-    let mut groups: Vec<Vec<[String; HEADER.len()]>> = Vec::new();
-    let _ = get_window_size_rows_cols(); // TODO: This should affect output
-
-    for report in reports {
-        let mut group = Vec::new();
-        let mut has_usage = false;
-        for window in windows {
-            let usage = report.windows.iter().find(|w| w.window == *window);
-            has_usage |= usage.is_some();
-            group.push(match usage {
-                Some(usage) => [
-                    report.provider.executable().into(),
-                    format!("{} ({})", window.label(), usage.name),
-                    remaining_meter(usage.used_percent, METER_WIDTH),
-                    reset_time(usage.resets_at.as_ref()),
-                ],
-                None => [
-                    // TODO: In this case, just omit the field entirely
-                    report.provider.executable().into(),
-                    window.label().into(),
-                    "—".into(),
-                    "Not Exposed".into(),
-                ],
-            });
-        }
-        // A provider that failed, is not installed, or exposed none of the
-        // requested windows contributes no rows at all. Error detail stays in
-        // the JSON output and the exit code.
-        if has_usage {
-            groups.push(group);
-        }
-    }
-    for cells in groups.iter_mut().flatten() {
-        for cell in cells.iter_mut() {
-            // Provider-supplied text can contain terminal control characters.
-            *cell = cell.chars().filter(|c| !c.is_control()).collect();
-        }
-    }
-    if groups.is_empty() {
-        return String::new();
-    }
-    let mut widths = [0; HEADER.len()];
-    for (width, title) in widths.iter_mut().zip(HEADER) {
-        *width = title.chars().count();
-    }
-    for cells in groups.iter().flatten() {
-        for (width, cell) in widths.iter_mut().zip(cells) {
-            *width = (*width).max(cell.chars().count());
-        }
-    }
-    let horizontal_string = String::from(theme.horizontal);
-    let rule = |left: char, middle: char, right: char| {
-        let mut line = String::new();
-        line.push(left);
-        for (index, width) in widths.iter().enumerate() {
-            if index > 0 {
-                line.push(middle);
-            }
-            line.push_str(&horizontal_string.repeat(width + 2));
-        }
-        line.push(right);
-        line.push('\n');
-        line
-    };
-    let row = |cells: &[&str]| {
-        let mut line = String::from(theme.vertical);
-        for (cell, width) in cells.iter().zip(widths) {
-            line.push(' ');
-            line.push_str(cell);
-            line.push_str(&" ".repeat(width - cell.chars().count()));
-            line.push(' ');
-            line.push(theme.vertical);
-        }
-        line.push('\n');
-        line
-    };
-    // TODO: Fill in rest of theme
-    let mut output = rule(theme.top_left, '┬', '╮');
-    output.push_str(&row(&HEADER));
-    output.push_str(&rule('├', '┼', '┤'));
-    for (index, group) in groups.iter().enumerate() {
-        if index > 0 {
-            output.push_str(&rule('├', '┼', '┤'));
-        }
-        for cells in group {
-            let group_refs = cells.each_ref().map(|c| c.as_str());
-            output.push_str(&row(&group_refs));
-        }
-    }
-    output.push_str(&rule('╰', '┴', '╯'));
-    output
+/// Terminal width for layout; the classic default when output is not a
+/// queryable terminal (pipes, redirects, tests).
+fn terminal_cols() -> usize {
+    terminal_size::terminal_size()
+        .map(|(terminal_size::Width(w), _)| w as usize)
+        .unwrap_or(DEFAULT_TERM_COLS)
 }
 
 #[derive(Debug)]
-struct Theme {
+pub struct Theme {
     pub top_left: char,
     pub top_right: char,
     pub horizontal: char,
@@ -147,6 +54,58 @@ struct Theme {
     pub meter_empty: char,
 }
 
+const ASCII: Theme = Theme {
+    top_left: '+',
+    top_right: '+',
+    horizontal: '-',
+    vertical: '|',
+    horizontal_down: '+',
+    horizontal_up: '+',
+    cross: '+',
+    vertical_down: '+',
+    vertical_up: '+',
+    bottom_left: '+',
+    bottom_right: '+',
+    meter_start: '[',
+    meter_end: ']',
+    meter_full: '#',
+    meter_empty: '-',
+};
+const ROUNDED: Theme = Theme {
+    top_left: '╭',
+    top_right: '╮',
+    horizontal: '─',
+    vertical: '│',
+    horizontal_down: '┬',
+    horizontal_up: '┴',
+    cross: '┼',
+    vertical_down: '├',
+    vertical_up: '┤',
+    bottom_left: '╰',
+    bottom_right: '╯',
+    meter_start: '(',
+    meter_end: ')',
+    meter_full: '▰',
+    meter_empty: '▱',
+};
+const SQUARE: Theme = Theme {
+    top_left: '┌',
+    top_right: '┐',
+    horizontal: '─',
+    vertical: '│',
+    horizontal_down: '┬',
+    horizontal_up: '┴',
+    cross: '┼',
+    vertical_down: '├',
+    vertical_up: '┤',
+    bottom_left: '└',
+    bottom_right: '┘',
+    meter_start: '[',
+    meter_end: ']',
+    meter_full: '■',
+    meter_empty: '·',
+};
+
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum ThemeSelection {
     AsciiOnly,
@@ -154,28 +113,22 @@ pub enum ThemeSelection {
     SquareBoxDrawn,
 }
 impl ThemeSelection {
-    /// Returns static ref to avoid tons of memory writes (this struct is kind of big)
+    /// Returns static ref to avoid constructing the theme on each call.
     pub fn theme(&self) -> &'static Theme {
         match self {
-            Self::AsciiOnly => Theme {
-                top_left: '+',
-                // TODO: Finish
-            },
-            Self::RoundedBoxDrawn => &Theme {
-                top_left: '╭',
-                top_right: ' ',
-                horizontal: '─',
-                vertical: '│',
-                // TODO: finish
-            },
-            Self::SquareBoxDrawn => Theme {}, // TODO: Square box-drawing chars
+            Self::AsciiOnly => &ASCII,
+            Self::RoundedBoxDrawn => &ROUNDED,
+            Self::SquareBoxDrawn => &SQUARE,
         }
     }
 }
 impl Default for ThemeSelection {
     fn default() -> Self {
-        // Note: Square box-drawn should not be the default, uses rounded box-drawn instead
-        // TODO: Query unicode support using osc? or some other protocol?
+        // Note: Square box-drawn should not be the default, uses rounded box-drawn instead.
+        // Unicode support is detected from TERM instead of an OSC query: OSC
+        // replies are asynchronous, unreliable in pipes, and would hang
+        // status-line usage where output is not a terminal. TERM heuristics
+        // are wrong only for exotic setups, where --theme is the override.
         let Some(term) = std::env::var_os("TERM").filter(|s| !s.is_empty()) else {
             return Self::AsciiOnly;
         };
@@ -193,22 +146,37 @@ impl Default for ThemeSelection {
     }
 }
 
+/// One rendered table row. Cells are stored pre-sanitized; the meter is
+/// regenerated at the final fitted width instead of being stored, so narrow
+/// terminals do not need a second formatting pass over the report.
+struct Row {
+    provider: String,
+    name: String,
+    used: f64,
+    reset: String,
+}
+
 /// Remaining usage is rounded down, both in the percentage and in the meter,
 /// so a full meter always means a full 100%.
-fn remaining_meter(used_percent: f64, meter_width: usize) -> String {
+fn write_meter(out: &mut String, used_percent: f64, width: usize, theme: &Theme) {
     let remaining = (100.0 - used_percent).clamp(0.0, 100.0).floor();
     let percent = remaining as usize;
-    let filled = percent / meter_width;
-    format!(
-        "[{}{}] {percent}%",
-        "#".repeat(filled),
-        "-".repeat(meter_width - filled)
-    )
+    let filled = (percent / width).min(width);
+    out.push(theme.meter_start);
+    for _ in 0..filled {
+        out.push(theme.meter_full);
+    }
+    for _ in filled..width {
+        out.push(theme.meter_empty);
+    }
+    out.push(theme.meter_end);
+    // String's fmt::Write never fails.
+    let _ = write!(out, " {percent}%");
 }
 
 fn reset_time(reset: Option<&Reset>) -> String {
     let Some(reset) = reset else {
-        return "Not Exposed".into();
+        return NOT_EXPOSED.into();
     };
     #[cfg(unix)]
     if let Some(formatted) = clock::format(reset) {
@@ -219,6 +187,169 @@ fn reset_time(reset: Option<&Reset>) -> String {
     reset.to_string()
 }
 
+fn char_len(cell: &str) -> usize {
+    cell.chars().count()
+}
+
+/// Shrink columns to fit the terminal, sacrificing in priority order: meter
+/// width, then window names, then reset times. Provider names are short and
+/// never sacrificed. If even the minimums exceed the terminal, the table
+/// simply stays wider than it.
+fn fit(widths: &mut [usize; COLS], cols: usize) {
+    let total = |w: &[usize; COLS]| w.iter().sum::<usize>() + w.len() * 3 + 1;
+    while total(widths) > cols && widths[METER_COL] > MIN_METER_WIDTH + METER_CELL_OVERHEAD {
+        widths[METER_COL] -= 1;
+    }
+    while total(widths) > cols && widths[NAME_COL] > MIN_NAME_WIDTH {
+        widths[NAME_COL] -= 1;
+    }
+    while total(widths) > cols && widths[RESETS_COL] > MIN_RESETS_WIDTH {
+        widths[RESETS_COL] -= 1;
+    }
+}
+
+pub fn pretty(reports: &[Report], windows: &[Window], theme: ThemeSelection) -> String {
+    let theme = theme.theme();
+    let cols = terminal_cols();
+
+    // Windows the provider does not expose are omitted entirely: a present
+    // window is data, an absent one is absence, and "—" rows carried no
+    // information. Providers with no exposed windows contribute no rows.
+    let mut groups: Vec<Vec<Row>> = Vec::new();
+    for report in reports {
+        let mut rows = Vec::new();
+        for window in windows {
+            let Some(usage) = report.windows.iter().find(|w| w.window == *window) else {
+                continue;
+            };
+            // Provider-supplied text can contain terminal control characters.
+            let mut name = format!("{} ({})", window.label(), usage.name);
+            name.retain(|c| !c.is_control());
+            let mut reset = reset_time(usage.resets_at.as_ref());
+            reset.retain(|c| !c.is_control());
+            rows.push(Row {
+                provider: report.provider.executable().into(),
+                name,
+                used: usage.used_percent,
+                reset,
+            });
+        }
+        if !rows.is_empty() {
+            groups.push(rows);
+        }
+    }
+    if groups.is_empty() {
+        return String::new();
+    }
+
+    let mut widths = [0; COLS];
+    for (width, title) in widths.iter_mut().zip(HEADER) {
+        *width = char_len(title);
+    }
+    for row in groups.iter().flatten() {
+        widths[PROVIDER_COL] = widths[PROVIDER_COL].max(char_len(&row.provider));
+        widths[NAME_COL] = widths[NAME_COL].max(char_len(&row.name));
+        widths[METER_COL] = METER_WIDTH + METER_CELL_OVERHEAD;
+        widths[RESETS_COL] = widths[RESETS_COL].max(char_len(&row.reset));
+    }
+    fit(&mut widths, cols);
+    let meter_width = widths[METER_COL] - METER_CELL_OVERHEAD;
+
+    // Everything renders into one buffer sized up front: rules and rows are
+    // appended in place rather than built as separate strings.
+    let line_width = widths.iter().sum::<usize>() + widths.len() * 3 + 1;
+    let row_count: usize = groups.iter().map(Vec::len).sum();
+    let rule_count = 3 + groups.len() - 1;
+    let mut out = String::with_capacity(line_width * (row_count + rule_count));
+
+    write_rule(
+        &mut out,
+        theme,
+        &widths,
+        theme.top_left,
+        theme.horizontal_down,
+        theme.top_right,
+    );
+    write_row(&mut out, theme, &widths, HEADER);
+    write_rule(
+        &mut out,
+        theme,
+        &widths,
+        theme.vertical_down,
+        theme.cross,
+        theme.vertical_up,
+    );
+    let mut meter = String::with_capacity(widths[METER_COL]);
+    for (index, group) in groups.iter().enumerate() {
+        if index > 0 {
+            write_rule(
+                &mut out,
+                theme,
+                &widths,
+                theme.vertical_down,
+                theme.cross,
+                theme.vertical_up,
+            );
+        }
+        for row in group {
+            meter.clear();
+            write_meter(&mut meter, row.used, meter_width, theme);
+            write_row(
+                &mut out,
+                theme,
+                &widths,
+                [&row.provider, &row.name, &meter, &row.reset],
+            );
+        }
+    }
+    write_rule(
+        &mut out,
+        theme,
+        &widths,
+        theme.bottom_left,
+        theme.horizontal_up,
+        theme.bottom_right,
+    );
+    out
+}
+
+fn write_rule(
+    out: &mut String,
+    theme: &Theme,
+    widths: &[usize; COLS],
+    left: char,
+    middle: char,
+    right: char,
+) {
+    out.push(left);
+    for (index, width) in widths.iter().enumerate() {
+        if index > 0 {
+            out.push(middle);
+        }
+        for _ in 0..width + 2 {
+            out.push(theme.horizontal);
+        }
+    }
+    out.push(right);
+    out.push('\n');
+}
+
+fn write_row(out: &mut String, theme: &Theme, widths: &[usize; COLS], cells: [&str; COLS]) {
+    for (cell, width) in cells.iter().zip(widths) {
+        out.push(theme.vertical);
+        out.push(' ');
+        for c in cell.chars().take(*width) {
+            out.push(c);
+        }
+        for _ in char_len(cell)..*width {
+            out.push(' ');
+        }
+        out.push(' ');
+    }
+    out.push(theme.vertical);
+    out.push('\n');
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,77 +358,113 @@ mod tests {
         usage::UsageWindow,
     };
 
-    #[test]
-    fn pretty_omits_providers_without_usage_and_strips_terminal_controls() {
-        let failed = Report {
-            provider: Provider::Codex,
-            status: Status::Error,
-            windows: vec![],
-            message: Some("bad\n\x1b[31m".into()),
-        };
-        let working = Report {
-            provider: Provider::Opencode,
-            status: Status::Ok,
-            windows: vec![UsageWindow {
-                window: Window::Weekly,
-                name: "Go".into(),
-                used_percent: 66.9,
-                resets_at: None,
-            }],
+    fn report(provider: Provider, windows: Vec<UsageWindow>) -> Report {
+        Report {
+            provider,
+            status: if windows.is_empty() {
+                Status::Error
+            } else {
+                Status::Ok
+            },
+            windows,
             message: None,
-        };
-        let rendered = pretty(&[failed, working], &[Window::Weekly]);
+        }
+    }
+
+    fn window(kind: Window, name: &str, used_percent: f64) -> UsageWindow {
+        UsageWindow {
+            window: kind,
+            name: name.into(),
+            used_percent,
+            resets_at: None,
+        }
+    }
+
+    #[test]
+    fn pretty_omits_absent_providers_and_strips_terminal_controls() {
+        let mut failed = report(Provider::Codex, vec![]);
+        failed.message = Some("bad\n\x1b[31m".into());
+        let working = report(Provider::Opencode, vec![window(Window::Weekly, "Go", 66.9)]);
+        let rendered = pretty(
+            &[failed, working],
+            &[Window::Weekly],
+            ThemeSelection::RoundedBoxDrawn,
+        );
         assert!(!rendered.contains("codex"));
         assert!(!rendered.contains('\x1b'));
         assert!(rendered.contains("opencode"));
-        assert!(rendered.contains("[###-------] 33%"));
-        assert!(rendered.contains("Not Exposed"));
+        assert!(rendered.contains("(▰▰▰▱▱▱▱▱▱▱) 33%"));
         assert!(rendered.starts_with('╭'));
         assert!(rendered.ends_with("╯\n"));
     }
 
     #[test]
+    fn pretty_omits_windows_the_provider_does_not_expose() {
+        let reports = [report(
+            Provider::Codex,
+            vec![window(Window::FiveHour, "account", 50.0)],
+        )];
+        let rendered = pretty(
+            &reports,
+            &[Window::FiveHour, Window::Weekly, Window::Monthly],
+            ThemeSelection::AsciiOnly,
+        );
+        assert!(rendered.contains("5hr"));
+        assert!(!rendered.contains("weekly"));
+        assert!(!rendered.contains("monthly"));
+    }
+
+    #[test]
     fn pretty_rounds_down_and_separates_providers() {
         let reports = [
-            Report {
-                provider: Provider::Codex,
-                status: Status::Ok,
-                windows: vec![UsageWindow {
-                    window: Window::FiveHour,
-                    name: "account".into(),
-                    used_percent: 0.0,
-                    resets_at: None,
-                }],
-                message: None,
-            },
-            Report {
-                provider: Provider::Claude,
-                status: Status::Ok,
-                windows: vec![UsageWindow {
-                    window: Window::Weekly,
-                    name: "account".into(),
-                    used_percent: 99.9,
-                    resets_at: None,
-                }],
-                message: None,
-            },
+            report(
+                Provider::Codex,
+                vec![window(Window::FiveHour, "account", 0.0)],
+            ),
+            report(
+                Provider::Claude,
+                vec![window(Window::Weekly, "account", 99.9)],
+            ),
         ];
-        let rendered = pretty(&reports, &[Window::FiveHour, Window::Weekly]);
+        let rendered = pretty(
+            &reports,
+            &[Window::FiveHour, Window::Weekly],
+            ThemeSelection::AsciiOnly,
+        );
         assert!(rendered.contains("[##########] 100%"));
         assert!(rendered.contains("[----------] 0%"));
-        // Header separator plus one separator between the two provider groups.
-        assert_eq!(rendered.matches("├").count(), 2);
-        assert_eq!(rendered.lines().count(), 9);
+        assert!(rendered.starts_with('+'));
+        assert!(rendered.ends_with("+\n"));
+        // Top rule, header, separator, two rows with a group separator, bottom.
+        assert_eq!(rendered.lines().count(), 7);
     }
 
     #[test]
     fn pretty_prints_nothing_when_no_provider_has_usage() {
-        let failed = Report {
-            provider: Provider::Codex,
-            status: Status::Error,
-            windows: vec![],
-            message: Some("nope".into()),
-        };
-        assert_eq!(pretty(&[failed], &[Window::Weekly]), "");
+        let failed = report(Provider::Codex, vec![]);
+        assert_eq!(
+            pretty(&[failed], &[Window::Weekly], ThemeSelection::SquareBoxDrawn),
+            ""
+        );
+    }
+
+    #[test]
+    fn fit_shrinks_the_meter_first_then_names_and_resets() {
+        let mut wide = [8, 20, METER_WIDTH + METER_CELL_OVERHEAD, 19];
+        fit(&mut wide, 60);
+        assert_eq!(wide[NAME_COL], 10);
+        assert_eq!(wide[METER_COL], 10);
+        fit(&mut wide, 40);
+        // Even a 40-column terminal cannot fit the minimums; stop there
+        // instead of destroying the table.
+        assert_eq!(
+            wide,
+            [
+                8,
+                MIN_NAME_WIDTH,
+                MIN_METER_WIDTH + METER_CELL_OVERHEAD,
+                MIN_RESETS_WIDTH
+            ]
+        );
     }
 }
