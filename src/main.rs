@@ -22,7 +22,7 @@ struct Cli {
     window: Vec<Window>,
     #[arg(short, long, value_enum, default_value = "pretty")]
     format: Format,
-    pretty_format: output::ThemeSelection
+    pretty_format: output::ThemeSelection,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -109,7 +109,7 @@ async fn main() -> ExitCode {
             "{}",
             serde_json::to_string_pretty(&reports).expect("serializable reports")
         ),
-        Format::Pretty => print!("{}", output::pretty(&reports, &windows)),
+        Format::Pretty => print!("{}", output::pretty(&reports, &windows, cli.pretty_format)),
     }
     if reports.iter().any(|r| matches!(r.status, Status::Error)) {
         ExitCode::FAILURE

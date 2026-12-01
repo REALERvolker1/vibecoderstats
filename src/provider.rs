@@ -67,6 +67,7 @@ pub async fn query_all(
         })
         .collect();
     let mut reports = Vec::with_capacity(tasks.len());
+    // TODO: use tokio::join
     for (provider, task) in tasks {
         reports.push(task.await.unwrap_or_else(|_| Report {
             provider,
