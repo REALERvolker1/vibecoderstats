@@ -25,6 +25,11 @@ struct Cli {
     /// Table theme for pretty output; defaults to the terminal's likely Unicode support.
     #[arg(long, value_enum)]
     theme: Option<output::ThemeSelection>,
+    /// Follow HTTP redirects when querying usage endpoints. Off by default:
+    /// the custom account headers these endpoints take must not leak to a
+    /// redirect target.
+    #[arg(long)]
+    follow_redirects: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -104,6 +109,17 @@ async fn main() -> ExitCode {
         .init();
     #[cfg(debug_assertions)]
     tracing::debug!("Debug build, tracing init");
+    // Panic payloads can contain credentials; the default hook would print
+    // them to stderr before any handler could intervene. The location is
+    // reported instead. Process-global, so this belongs in the executable,
+    // not in a reusable module.
+    std::panic::set_hook(Box::new(|panic| {
+        let location = panic
+            .location()
+            .map(|location| location.to_string())
+            .unwrap_or_else(|| "unknown".to_owned());
+        tracing::error!(location, "internal error");
+    }));
 
     let cli = Cli::parse();
     if let Some(command) = cli.command {
@@ -116,8 +132,15 @@ async fn main() -> ExitCode {
     let providers = selection(cli.provider, &Provider::ALL);
     let windows = selection(cli.window, &Window::ALL);
     let client = match reqwest::Client::builder()
+        // The tool only ever talks to a fixed list of HTTPS endpoints.
+        .https_only(true)
         .timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .redirect(if cli.follow_redirects {
+            reqwest::redirect::Policy::limited(10)
+        } else {
+            reqwest::redirect::Policy::none()
+        })
         .user_agent(concat!("vibecoderstats/", env!("CARGO_PKG_VERSION")))
         .build()
     {

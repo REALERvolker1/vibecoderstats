@@ -140,6 +140,31 @@ mod tests {
     }
 
     #[test]
+    fn signature_matches_a_go_generated_vector() {
+        // Generated with Go's crypto/ed25519 — the same library Ollama's own
+        // signer uses — over the same message and seed. Ed25519 signing is
+        // deterministic, so any conforming implementation must reproduce
+        // this exactly, proving interoperability beyond the library that
+        // produced the signature. Regenerate with:
+        //
+        //   seed := bytes.Repeat([]byte{7}, 32)
+        //   priv := ed25519.NewKeyFromSeed(seed)
+        //   blob := lengthPrefixed("ssh-ed25519") + lengthPrefixed(priv.Public())
+        //   sig  := ed25519.Sign(priv, []byte("GET,/api/balance?ts=12345"))
+        //
+        // (both values base64 with the standard alphabet).
+        const GO_PUBLIC: &str =
+            "AAAAC3NzaC1lZDI1NTE5AAAAIOpKbGPinFIKvvVQexMuxfmVR3auvr57kkIe6mkURtIs";
+        const GO_SIGNATURE: &str = "EmRCRhpmM6Vrl7KQ5Nk8963wJ4b/QXs+1dyr+5etJyVE1wrtmdbgPTT7nbPbSKgxKbDzXKH/tvcDYWN5UaB/Bw==";
+        let key = ssh_key::PrivateKey::from(ssh_key::private::Ed25519Keypair::from_seed(&[7; 32]));
+        let (uri, header) = authorization(&key, 12345).unwrap();
+        assert_eq!(uri, "/api/balance?ts=12345");
+        let (public, signature) = header.split_once(':').unwrap();
+        assert_eq!(public, GO_PUBLIC);
+        assert_eq!(signature, GO_SIGNATURE);
+    }
+
+    #[test]
     fn accepts_go_pem_wrapping() {
         let key = ssh_key::PrivateKey::from(ssh_key::private::Ed25519Keypair::from_seed(&[7; 32]));
         let encoded = STANDARD.encode(key.to_bytes().unwrap());
