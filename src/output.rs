@@ -366,7 +366,7 @@ mod tests {
             } else {
                 Status::Ok
             },
-            windows,
+            windows: windows.into_boxed_slice(),
             message: None,
         }
     }

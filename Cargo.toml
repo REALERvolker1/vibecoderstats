@@ -21,6 +21,6 @@ signature = "2" # TODO: In the future, update this dependency when ssh-key does
 ssh-key = { default-features = false, features = ["ed25519", "std"], version = "0.6" }
 terminal_size = "0.4.4"
 thiserror = "2.0.21"
-tokio = { features = ["macros", "process", "rt", "time"], version = "1" }
+tokio = { features = ["io-util", "macros", "process", "rt", "time"], version = "1" }
 tracing = { features = ["release_max_level_debug"], version = "0.1.44" }
 tracing-subscriber = { features = ["env-filter", "once_cell", "parking_lot", "regex"], version = "0.3.23" }

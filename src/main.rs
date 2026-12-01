@@ -105,7 +105,12 @@ async fn main() -> ExitCode {
         }
     };
     let path = env::var_os("PATH").unwrap_or_default();
-    let reports = provider::query_all(&client, &providers, &windows, &path).await;
+    let init = backend::Init {
+        client,
+        env: auth::Env::from_process(),
+        path,
+    };
+    let reports = provider::query_all(init, &providers, &windows).await;
     match cli.format {
         Format::Json => println!(
             "{}",

@@ -1,11 +1,12 @@
-//! Installed-provider discovery and query orchestration.
+//! Provider selection and report assembly, over the backend interface.
+
 use crate::{
-    auth,
-    usage::{self, UsageWindow, Window},
+    backend,
+    usage::{UsageWindow, Window},
 };
 use clap::ValueEnum;
 use serde::Serialize;
-use std::{env, ffi::OsStr, path::PathBuf};
+use std::error::Error as StdError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -35,7 +36,10 @@ impl Provider {
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Ok,
-    NotInstalled,
+    /// Nothing to authenticate with: the CLI is missing, or installed but
+    /// signed out. Skipped without failing the run.
+    Absent,
+    /// Queried fine, but the account exposes none of the requested windows.
     Unavailable,
     Error,
 }
@@ -44,133 +48,146 @@ pub enum Status {
 pub struct Report {
     pub provider: Provider,
     pub status: Status,
-    pub windows: Vec<UsageWindow>,
+    pub windows: Box<[UsageWindow]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
 
-/// Start every selected provider before awaiting results, keeping selection order.
+/// Query every selected provider concurrently, keeping selection order.
+/// One provider's failure does not prevent the others from returning
+/// results.
 pub async fn query_all(
-    client: &reqwest::Client,
+    init: backend::Init,
     providers: &[Provider],
     windows: &[Window],
-    path: &OsStr,
 ) -> Vec<Report> {
+    // Spawn every provider before awaiting any: all queries run concurrently,
+    // and collecting the handles in order keeps the report order stable.
+    // (tokio::join is fixed-arity; per-task spawning also isolates panics.)
     let tasks: Vec<_> = providers
         .iter()
         .map(|&provider| {
-            let client = client.clone();
+            let init = init.clone();
             let windows = windows.to_vec();
-            let path = path.to_owned();
-            let task = tokio::spawn(async move { query(&client, provider, &windows, &path).await });
-            (provider, task)
+            tokio::spawn(async move { query(init, provider, &windows).await })
         })
         .collect();
     let mut reports = Vec::with_capacity(tasks.len());
-    // TODO: use tokio::join
-    for (provider, task) in tasks {
+    for (provider, task) in providers.iter().copied().zip(tasks) {
+        // A panicked task is reported generically: panic payloads can contain
+        // credentials, and the sanitized panic hook installed in main keeps
+        // them out of the log as well.
         reports.push(task.await.unwrap_or_else(|_| Report {
             provider,
             status: Status::Error,
-            windows: vec![],
-            // A task's panic text could contain credentials.
+            windows: Box::default(),
             message: Some("Provider query task failed".into()),
         }));
     }
     reports
 }
 
-fn find_executable(name: &OsStr, path: &OsStr) -> Option<PathBuf> {
-    env::split_paths(path).find_map(|directory| {
-        let candidate = directory.join(name);
-        executable_file(&candidate).then_some(candidate)
-    })
-}
-
-fn executable_file(path: &std::path::Path) -> bool {
-    let Ok(metadata) = path.metadata() else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        metadata.is_file()
+async fn query(init: backend::Init, provider: Provider, windows: &[Window]) -> Report {
+    match provider {
+        Provider::Codex => run::<backend::openai::Codex>(provider, init, windows).await,
+        Provider::Claude => run::<backend::anthropic::Claude>(provider, init, windows).await,
+        Provider::Opencode => run::<backend::opencode::Opencode>(provider, init, windows).await,
+        Provider::Ollama => {
+            run::<backend::ollama_cloud::OllamaCloud>(provider, init, windows).await
+        }
     }
 }
 
-async fn query(
-    client: &reqwest::Client,
-    provider: Provider,
-    windows: &[Window],
-    path: &OsStr,
-) -> Report {
+/// Assemble one report from any backend: the only place failure statuses
+/// are classified.
+async fn run<B>(provider: Provider, init: backend::Init, windows: &[Window]) -> Report
+where
+    B: backend::Provider<InitArgs = backend::Init>,
+{
+    tracing::info!(provider = provider.executable(), "querying provider");
     let mut report = Report {
         provider,
-        status: Status::NotInstalled,
-        windows: vec![],
+        status: Status::Ok,
+        windows: Box::default(),
         message: None,
     };
-    let Some(executable) = find_executable(OsStr::new(provider.executable()), path) else {
-        report.message = Some("Executable not found on PATH; skipped".into());
-        return report;
+    let mut backend = match B::init(init).await {
+        Ok(backend) => backend,
+        Err(error) => return init_failure(provider, &error, B::is_absent(&error)),
     };
-    let result = async {
-        let credentials = auth::load(provider, &executable).await?.ok_or_else(|| {
-            "No supported subscription credentials; sign in or set an environment credential"
-                .to_owned()
-        })?;
-        usage::fetch(client, &credentials).await
-    }
-    .await;
-    match result {
+    match backend.query_limits().await {
         Ok(found) => {
             report.windows = found
                 .into_iter()
-                .filter(|w| windows.contains(&w.window))
+                .filter(|found| windows.contains(&found.window))
                 .collect();
-            report.status = if report.windows.is_empty() {
+            if report.windows.is_empty() {
+                report.status = Status::Unavailable;
                 report.message =
                     Some("The account exposes none of the requested usage windows".into());
-                Status::Unavailable
-            } else {
-                Status::Ok
-            };
+            }
         }
-        Err(message) => {
+        Err(error) => {
+            tracing::warn!(provider = provider.executable(), error = %error, "provider query failed");
             report.status = Status::Error;
-            report.message = Some(message);
+            report.message = Some(error.to_string());
         }
     }
+    // Best effort: a failed close never spoils a finished query.
+    if let Err(error) = backend.close().await {
+        tracing::warn!(provider = provider.executable(), error = %error, "provider close failed");
+    }
     report
+}
+
+fn init_failure(provider: Provider, error: &impl StdError, absent: bool) -> Report {
+    // Absence is expected on machines that simply do not use a provider;
+    // anything else is a real failure worth flagging.
+    if absent {
+        tracing::info!(provider = provider.executable(), "provider absent");
+    } else {
+        tracing::warn!(provider = provider.executable(), error = %error, "provider init failed");
+    }
+    Report {
+        provider,
+        status: if absent {
+            Status::Absent
+        } else {
+            Status::Error
+        },
+        windows: Box::default(),
+        message: Some(error.to_string()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::{Env, testing::TempDir};
+    use std::ffi::OsString;
 
     #[tokio::test(flavor = "current_thread")]
-    async fn batch_preserves_order_and_skips_missing_installations() {
+    async fn batch_preserves_order_and_reports_absent_providers() {
+        // An isolated environment with no credentials: every provider is
+        // absent, and no network is touched.
+        let root = TempDir::new("provider-batch");
+        let init = backend::Init {
+            client: reqwest::Client::new(),
+            env: Env::isolated(root.path()),
+            path: OsString::from("/nonexistent/vibecoderstats-test"),
+        };
         let providers = [Provider::Ollama, Provider::Codex, Provider::Claude];
-        let reports = query_all(
-            &reqwest::Client::new(),
-            &providers,
-            &Window::ALL,
-            OsStr::new("/nonexistent/vibecoderstats-test"),
-        )
-        .await;
+        let reports = query_all(init, &providers, &Window::ALL).await;
         assert_eq!(reports.len(), providers.len());
         for (report, provider) in reports.iter().zip(providers) {
             assert_eq!(report.provider, provider);
-            assert!(matches!(report.status, Status::NotInstalled));
+            assert!(matches!(report.status, Status::Absent));
             assert!(report.windows.is_empty());
+            assert!(report.message.is_some());
         }
         let json = serde_json::to_value(&reports).unwrap();
         assert_eq!(json[0]["provider"], "ollama");
-        assert_eq!(json[0]["status"], "not_installed");
+        assert_eq!(json[0]["status"], "absent");
         assert_eq!(json[0]["windows"], serde_json::json!([]));
     }
 }
