@@ -1,0 +1,38 @@
+# cargo-deny configuration. Before a release, run:
+#
+#   cargo deny check advisories licenses
+#   cargo audit
+#
+# Both consult the RustSec database; this file records which findings were
+# assessed and why they are accepted.
+
+[advisories]
+ignore = [
+    # curve25519-dalek 4.x AVX-512 scalar multiplication bug. On 4.x the
+    # vulnerable backend is nightly-only — "compile on stable" is the
+    # published workaround — and we build on stable with no custom cfgs
+    # and no target-cpu=native. Our ed25519 use is signing with a local
+    # key, so the advisory's worst case (valid signatures under
+    # attacker-chosen keys read as invalid) does not apply. Unblocked when
+    # ssh-key upgrades past curve25519-dalek 4.
+    #
+    # Note: `cargo audit` additionally flags rsa and crypto-bigint. They
+    # are unenabled optional dependencies of ssh-key that live in
+    # Cargo.lock but are never compiled into any build of this crate;
+    # cargo-deny resolves the real graph and confirms they are absent.
+    "RUSTSEC-2026-0620",
+]
+
+[licenses]
+# The standard permissive set; everything in the tree falls under these.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    "Unlicense",
+    # One crate (webpki-roots) and nothing downstream of it; MPL-2.0 is
+    # file-level copyleft and does not restrict binary distribution.
+    "MPL-2.0",
+]

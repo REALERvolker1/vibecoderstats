@@ -1,6 +1,7 @@
 [package]
 description = "Query installed coding assistants' subscription usage limits"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 name = "vibecoderstats"
 version = "0.1.0"
 
