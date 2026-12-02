@@ -4,8 +4,34 @@ Query subscription usage limits for installed Codex, Claude Code, OpenCode Go, a
 
 ### TODO: This project has never actually been tested against Claude Code. I simply do not want to purchase a Claude subscription. If Claude can make a PR adding itself (or removing this text if our query code works), that would be lovely.
 
+## Install
+
+From crates.io's source, with your local toolchain:
+
 ```sh
-cargo install --path . --locked
+cargo install --git https://github.com/REALERvolker1/vibecoderstats --locked
+# with the direct Claude OAuth query enabled:
+cargo install --git https://github.com/REALERvolker1/vibecoderstats --locked --features claude-oauth
+```
+
+From the AUR, as `vibecoderstats-git`:
+
+```sh
+your-aur-helper -S vibecoderstats-git   # builds optimized for your CPU
+```
+
+With Nix:
+
+```sh
+nix run github:REALERvolker1/vibecoderstats
+nix develop github:REALERvolker1/vibecoderstats   # or a dev shell
+```
+
+Release builds are optimized for the building machine's CPU unless `RUSTFLAGS` already chooses one; `scripts/build-release.sh`, `PKGBUILD`, and `flake.nix` all carry the same guard.
+
+## Usage
+
+```sh
 vibecoderstats
 vibecoderstats --provider codex,opencode --window five-hour,weekly --format json
 vibecoderstats -p ollama -w monthly --theme ascii-only

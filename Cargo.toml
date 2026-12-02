@@ -2,6 +2,7 @@
 description = "Query installed coding assistants' subscription usage limits"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/REALERvolker1/vibecoderstats"
 name = "vibecoderstats"
 version = "0.1.0"
 
