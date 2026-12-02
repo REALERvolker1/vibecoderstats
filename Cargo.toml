@@ -19,7 +19,6 @@ claude-oauth = []
 base64 = "0.23"
 clap = { features = ["cargo", "derive", "env", "wrap_help"], version = "4.6.10" }
 dirs = "7.0.0"
-libc = "0.2"
 reqwest = { default-features = false, features = ["json"], version = "0.13.5" }
 secrecy = { version = "0.10.3", features = ["serde"] }
 serde = { features = ["derive"], version = "1" }
@@ -29,7 +28,7 @@ smallvec = { version = "1.16.6", features = ["serde", "union", "write", "const_n
 ssh-key = { default-features = false, features = ["ed25519", "std"], version = "0.6" }
 terminal_size = "0.4.4"
 thiserror = "2.0.21"
-time = { version = "0.3.55", features = ["formatting", "macros", "parsing", "serde-human-readable"] }
+time = { version = "0.3.55", features = ["formatting", "local-offset", "macros", "parsing", "serde-human-readable"] }
 tokio = { features = ["io-util", "macros", "process", "rt", "time"], version = "1" }
 tracing = { features = ["release_max_level_debug"], version = "0.1.44" }
 tracing-subscriber = { features = ["env-filter", "once_cell", "parking_lot", "regex", "time"], version = "0.3.23" }

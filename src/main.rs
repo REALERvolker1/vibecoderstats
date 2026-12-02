@@ -1,6 +1,5 @@
 mod auth;
 mod backend;
-#[cfg(unix)]
 mod clock;
 mod output;
 mod provider;
@@ -172,8 +171,6 @@ async fn main() -> ExitCode {
             Command::Ingest { provider } => ingest(provider, cli.max_response_bytes),
         };
     }
-    #[cfg(unix)]
-    clock::init_locale();
     let providers = selection(cli.provider, Provider::value_variants());
     let windows = selection(cli.window, Window::value_variants());
     let client = match reqwest::Client::builder()

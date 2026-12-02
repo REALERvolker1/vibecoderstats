@@ -12,7 +12,7 @@ vibecoderstats --follow-redirects
 
 Providers and windows default to all. Repeat `--provider` or `--window`, pass several values, or separate them with commas. Provider aliases include `claude-code` and `ollama-cloud`; window aliases include `5h` and `5hr`.
 
-The default output is a box-drawn table that fits the terminal: a remaining-usage meter (rounded down, so a full meter always means a full 100%) and reset times rendered as the locale's `%x %X` local time. `--theme` selects ASCII, rounded, or square box drawing; the default is detected from `TERM`. JSON output is an array of provider reports with `provider`, `status`, `windows`, and an optional `message`. Each window contains its name, usage percentage, and reset time. Reset times preserve the API format: Unix seconds for Codex, timestamp strings for the others. An absent window means the account did not expose that limit — not zero or unlimited usage.
+The default output is a box-drawn table that fits the terminal: a remaining-usage meter (rounded down, so a full meter always means a full 100%) and reset times rendered as local time (UTC when the zone cannot be determined), parsed from Unix seconds or ISO 8601 via the `time` crate. `--theme` selects ASCII, rounded, or square box drawing; the default is detected from `TERM`. JSON output is an array of provider reports with `provider`, `status`, `windows`, and an optional `message`. Each window contains its name, usage percentage, and reset time. Reset times preserve the API format: Unix seconds for Codex, timestamp strings for the others. An absent window means the account did not expose that limit — not zero or unlimited usage.
 
 ## How each provider is queried
 

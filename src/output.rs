@@ -1,5 +1,5 @@
-//! Table rendering, independent of credential and network access.
-#[cfg(unix)]
+//! Table rendering, independent of credential, network, and clockless
+//! platforms alike.
 use crate::clock;
 use crate::{
     provider::Report,
@@ -123,27 +123,29 @@ impl ThemeSelection {
         }
     }
 }
+impl ThemeSelection {
+    /// Unicode support from a TERM value: the linux console draws boxes,
+    // terminals that set their own TERM are assumed capable.
+    pub fn from_term(term: Option<&str>) -> Self {
+        match term {
+            // The linux console has no Unicode glyph coverage.
+            Some("linux") => Self::AsciiOnly,
+            // Terminal authors set their own TERM nowadays; assume
+            // anything else can draw box glyphs.
+            Some(_) => Self::RoundedBoxDrawn,
+            None => Self::AsciiOnly,
+        }
+    }
+}
+
 impl Default for ThemeSelection {
     fn default() -> Self {
-        // Note: Square box-drawn should not be the default, uses rounded box-drawn instead.
-        // Unicode support is detected from TERM instead of an OSC query: OSC
+        // Unicode support comes from TERM instead of an OSC query: OSC
         // replies are asynchronous, unreliable in pipes, and would hang
-        // status-line usage where output is not a terminal. TERM heuristics
-        // are wrong only for exotic setups, where --theme is the override.
-        let Some(term) = std::env::var_os("TERM").filter(|s| !s.is_empty()) else {
-            return Self::AsciiOnly;
-        };
-        let Some(term_str) = term.to_str() else {
-            return Self::AsciiOnly;
-        };
-
-        match term_str {
-            "linux" => Self::AsciiOnly,
-            // Xterm itself doesn't support unicode, it draws boxes. However, lots of terminals that do support unicode use this var
-            "xterm-256color" => Self::RoundedBoxDrawn,
-            // sensible default, terminal authors set their own TERM var nowadays
-            _ => Self::RoundedBoxDrawn,
-        }
+        // status-line usage where output is not a terminal. TERM is wrong
+        // only for exotic setups, where --theme is the override.
+        let term = std::env::var_os("TERM");
+        Self::from_term(term.as_deref().and_then(std::ffi::OsStr::to_str))
     }
 }
 
@@ -179,7 +181,6 @@ fn reset_time(reset: Option<&Reset>) -> String {
     let Some(reset) = reset else {
         return NOT_EXPOSED.into();
     };
-    #[cfg(unix)]
     if let Some(formatted) = clock::format(reset) {
         return formatted;
     }
@@ -449,6 +450,27 @@ mod tests {
             pretty(&[failed], &[Window::Weekly], ThemeSelection::SquareBoxDrawn),
             ""
         );
+    }
+
+    #[test]
+    fn theme_detection_follows_term_and_stays_testable() {
+        assert!(matches!(
+            ThemeSelection::from_term(Some("linux")),
+            ThemeSelection::AsciiOnly
+        ));
+        // Terminal authors set their own TERM nowadays; xterm included.
+        assert!(matches!(
+            ThemeSelection::from_term(Some("xterm-256color")),
+            ThemeSelection::RoundedBoxDrawn
+        ));
+        assert!(matches!(
+            ThemeSelection::from_term(Some("wezterm-20240203")),
+            ThemeSelection::RoundedBoxDrawn
+        ));
+        assert!(matches!(
+            ThemeSelection::from_term(None),
+            ThemeSelection::AsciiOnly
+        ));
     }
 
     #[test]
