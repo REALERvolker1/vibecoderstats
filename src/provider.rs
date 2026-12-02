@@ -60,17 +60,18 @@ pub async fn query_all(
     init: backend::Init,
     providers: &[Provider],
     windows: &[Window],
+    runtime: &tokio::runtime::Handle,
 ) -> SmallVec<[Report; 4]> {
     // Spawn every provider before awaiting any: all queries run concurrently,
     // and collecting the handles in order keeps the report order stable.
     // (tokio::join is fixed-arity; per-task spawning also isolates panics.)
-    let tasks: Vec<_> = providers
+    let tasks: SmallVec<[_; 4]> = providers
         .iter()
         .map(|&provider| {
             let init = init.clone();
             // At most one entry per known window: stays inline.
             let windows = SmallVec::<[Window; 4]>::from_slice(windows);
-            tokio::spawn(async move { query(init, provider, &windows).await })
+            runtime.spawn(async move { query(init, provider, &windows).await })
         })
         .collect();
     let mut reports = SmallVec::with_capacity(tasks.len());
@@ -324,7 +325,13 @@ mod tests {
         let root = TempDir::new("provider-batch");
         let init = fresh_init(&Env::isolated(root.path()));
         let providers = [Provider::Ollama, Provider::Codex, Provider::Claude];
-        let reports = query_all(init, &providers, Window::value_variants()).await;
+        let reports = query_all(
+            init,
+            &providers,
+            Window::value_variants(),
+            &tokio::runtime::Handle::current(),
+        )
+        .await;
         assert_eq!(reports.len(), providers.len());
         for (report, provider) in reports.iter().zip(providers) {
             assert_eq!(report.provider, provider);

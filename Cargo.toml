@@ -6,7 +6,7 @@ name = "vibecoderstats"
 version = "0.1.0"
 
 [features]
-default = ["native-tls"]
+default = ["native-tls", "rt-multi-thread"]
 native-tls = ["reqwest/native-tls"]
 rustls = ["reqwest/rustls"]
 # Direct query of Anthropic's OAuth usage endpoint with Claude Code's
@@ -14,6 +14,7 @@ rustls = ["reqwest/rustls"]
 # third-party handling of those credentials, so this is opt-in; without
 # it, Claude usage comes only from the statusline cache.
 claude-oauth = []
+rt-multi-thread = ["tokio/rt-multi-thread"]
 
 [dependencies]
 base64 = "0.23"

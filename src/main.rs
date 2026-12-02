@@ -63,6 +63,7 @@ struct Cli {
     /// Worker threads for the runtime. Reserved for the multi-threaded
     /// runtime; Tokio reads the variable directly, documented here so it is
     /// discoverable.
+    #[cfg(feature = "rt-multi-thread")]
     #[arg(long = "worker-threads", env = "TOKIO_WORKER_THREADS")]
     worker_threads: Option<String>,
     #[command(subcommand)]
@@ -112,8 +113,8 @@ fn present(value: &str) -> Result<bool, String> {
     Ok(!value.is_empty())
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    use tracing::{debug, error, trace};
     let cli = Cli::parse();
 
     tracing_subscriber::fmt()
@@ -153,7 +154,7 @@ async fn main() -> ExitCode {
         .with_level(true)
         .init();
     #[cfg(debug_assertions)]
-    tracing::debug!("Debug build, tracing init");
+    debug!("Debug build, tracing init");
     // Panic payloads can contain credentials; the default hook would print
     // them to stderr before any handler could intervene. The location is
     // reported instead. Process-global, so this belongs in the executable,
@@ -163,7 +164,7 @@ async fn main() -> ExitCode {
             .location()
             .map(|location| location.to_string())
             .unwrap_or_else(|| "unknown".to_owned());
-        tracing::error!(location, "internal error");
+        error!(location, "internal error");
     }));
 
     if let Some(command) = cli.command {
@@ -202,7 +203,31 @@ async fn main() -> ExitCode {
         env: auth::Env::from_process(cli.max_response_bytes),
         path,
     };
-    let reports = provider::query_all(init, &providers, &windows).await;
+
+    #[cfg(feature = "rt-multi-thread")]
+    let mut rt = {
+        let mut rt = tokio::runtime::Builder::new_multi_thread();
+        if let Some(wthreads) = cli.worker_threads {
+            debug!("Detected worker threads override: {:#?}", wthreads);
+        } else if let Ok(nproc) = std::thread::available_parallelism() {
+            // We clamp this to be respectful to other processes on the system. Increase
+            // if we start having problems
+            let n_threads = nproc.get().max(2);
+            debug!("Detected {nproc} cores, using {n_threads} tokio worker threads");
+            rt.worker_threads(n_threads);
+        }
+        rt
+    };
+    #[cfg(not(feature = "rt-multi-thread"))]
+    let mut rt = tokio::runtime::Builder::new_current_thread();
+
+    let rt = rt.enable_all().build().expect("Tokio runtime required");
+    let rt_handle = rt.handle();
+
+    trace!("Tokio runtime init");
+
+    let reports = rt.block_on(provider::query_all(init, &providers, &windows, rt_handle));
+
     match cli.format {
         Format::Json => println!(
             "{}",
