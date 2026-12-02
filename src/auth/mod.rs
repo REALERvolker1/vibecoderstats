@@ -175,7 +175,7 @@ impl Env {
 
     /// The variables a credential subprocess for the provider named by
     /// `prefix` (e.g. `OPENCODE_`) may see beyond `SUBPROCESS_ENV`.
-    pub(crate) fn subprocess_env(&self, prefix: &str) -> impl Iterator<Item = (&str, &str)> {
+    fn subprocess_env(&self, prefix: &str) -> impl Iterator<Item = (&str, &str)> {
         self.inner
             .vars
             .iter()
@@ -248,6 +248,31 @@ pub(crate) fn read_json<T: DeserializeOwned>(env: &Env, path: &Path) -> Result<O
         })
 }
 
+/// A credential-adjacent subprocess: cleared environment, `PATH`
+/// forwarded, and only the allowlisted variables plus `provider_prefix`'s
+/// passed through. kill-on-drop, so a dropped child never outlives its
+/// purpose. Callers attach their own stdio and lifecycle — this is the one
+/// implementation of the sanitization invariant, so a policy change lands
+/// here and only here.
+pub(crate) fn sanitized_command(
+    executable: &Path,
+    args: &[&str],
+    env: &Env,
+    path: &OsStr,
+    provider_prefix: &str,
+) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(executable);
+    command
+        .args(args)
+        .kill_on_drop(true)
+        .env_clear()
+        .env("PATH", path);
+    for (name, value) in env.subprocess_env(provider_prefix) {
+        command.env(name, value);
+    }
+    command
+}
+
 /// A credential command's captured stdout and exit status. The output is a
 /// secret: it is parsed and dropped, never printed or logged.
 pub(crate) struct CommandOutput {
@@ -267,18 +292,11 @@ pub(crate) async fn run_command(
 ) -> Result<CommandOutput, Error> {
     tracing::debug!(command = %executable.display(), "running credential command");
     let max = env.max_response_bytes();
-    let mut command = tokio::process::Command::new(executable);
+    let mut command = sanitized_command(executable, args, env, path, provider_prefix);
     command
-        .args(args)
-        .kill_on_drop(true)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .env_clear()
-        .env("PATH", path);
-    for (name, value) in env.subprocess_env(provider_prefix) {
-        command.env(name, value);
-    }
+        .stdout(std::process::Stdio::piped());
     let mut child = command.spawn().map_err(|source| Error::Command {
         command: executable.to_owned(),
         source,

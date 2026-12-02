@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::{ffi::OsStr, time::Duration};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    process::{Child, ChildStdin, ChildStdout},
 };
 
 const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
@@ -141,18 +141,15 @@ impl AppServer {
     /// HTTP fallback (or absence) covers it.
     async fn spawn(env: &auth::Env, path: &OsStr) -> Option<Self> {
         let executable = auth::find_executable("codex", path)?;
-        let mut command = Command::new(&executable);
+        // The app-server is a credential-adjacent subprocess like any
+        // other: the same sanitized environment, with only its long-lived
+        // stdio plumbing owned here.
+        let mut command =
+            auth::sanitized_command(&executable, &["app-server"], env, path, "CODEX_");
         command
-            .args(["app-server"])
-            .kill_on_drop(true)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .env_clear()
-            .env("PATH", path);
-        for (name, value) in env.subprocess_env("CODEX_") {
-            command.env(name, value);
-        }
+            .stderr(std::process::Stdio::null());
         match command.spawn() {
             Ok(mut child) => Some(Self {
                 stdin: child.stdin.take(),
