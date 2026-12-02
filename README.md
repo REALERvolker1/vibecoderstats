@@ -27,7 +27,7 @@ nix run github:REALERvolker1/vibecoderstats
 nix develop github:REALERvolker1/vibecoderstats   # or a dev shell
 ```
 
-Release builds are optimized for the building machine's CPU unless `RUSTFLAGS` already chooses one; `scripts/build-release.sh`, `PKGBUILD`, and `flake.nix` all carry the same guard. For Nix the override needs `nix build --impure`, since pure evaluation cannot see the environment.
+Local release builds are optimized for the building machine's CPU unless `RUSTFLAGS` already chooses one; `scripts/build-release.sh` and `PKGBUILD` carry the same guard. Nix builds stay portable instead: results are cached and substituted across machines.
 
 ## Usage
 
