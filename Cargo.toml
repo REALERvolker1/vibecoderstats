@@ -34,3 +34,8 @@ time = { version = "0.3.55", features = ["formatting", "local-offset", "macros",
 tokio = { features = ["io-util", "macros", "process", "rt", "time"], version = "1" }
 tracing = { features = ["release_max_level_debug"], version = "0.1.44" }
 tracing-subscriber = { features = ["env-filter", "once_cell", "parking_lot", "regex", "time"], version = "0.3.23" }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
