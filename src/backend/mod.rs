@@ -4,9 +4,9 @@
 //! credentials never leave their own corner of the tree: a Claude token
 //! cannot reach the Ollama code, and vice versa.
 
-pub mod anthropic;
-pub mod ollama_cloud;
-pub mod openai;
+pub mod claude;
+pub mod codex;
+pub mod ollama;
 pub mod opencode;
 
 use crate::{auth::Env, usage::UsageWindows};
@@ -24,8 +24,8 @@ pub struct Init {
     pub path: OsString,
 }
 
-/// Common provider interface, to be used by the runtime
-pub trait Provider: Sized {
+/// Common backend interface, to be used by the runtime
+pub trait Backend: Sized {
     type Error: std::error::Error;
     /// What a backend needs to start. Threading the whole context through
     /// `init` — paths, the shared client, the snapshot — keeps backends

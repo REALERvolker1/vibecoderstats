@@ -4,7 +4,7 @@
 //! request with Codex's saved token stays as a fallback for installations
 //! without the app server.
 
-use super::{HttpError, Init, Provider, get_json};
+use super::{Backend, HttpError, Init, get_json};
 use crate::{
     auth::{self, codex::Credentials},
     usage::{self, Reset, UsageWindows, Window},
@@ -61,7 +61,7 @@ pub enum AppServerError {
     Limits,
 }
 
-impl Provider for Codex {
+impl Backend for Codex {
     type Error = Error;
     type InitArgs = Init;
 

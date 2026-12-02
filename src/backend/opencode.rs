@@ -1,7 +1,7 @@
 //! OpenCode Go usage over OpenCode's documented usage endpoint for
 //! third-party clients.
 
-use super::{HttpError, Init, Provider, get_json};
+use super::{Backend, HttpError, Init, get_json};
 use crate::{
     auth::{self, opencode::Credentials},
     usage::{self, Reset, UsageWindows, Window},
@@ -29,7 +29,7 @@ pub enum Error {
     Usage(#[from] usage::Error),
 }
 
-impl Provider for Opencode {
+impl Backend for Opencode {
     type Error = Error;
     type InitArgs = Init;
 

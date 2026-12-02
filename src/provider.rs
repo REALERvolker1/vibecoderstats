@@ -94,12 +94,10 @@ fn task_failure_report(provider: Provider) -> Report {
 
 async fn query(init: backend::Init, provider: Provider, windows: &[Window]) -> Report {
     match provider {
-        Provider::Codex => run::<backend::openai::Codex>(provider, init, windows).await,
-        Provider::Claude => run::<backend::anthropic::Claude>(provider, init, windows).await,
+        Provider::Codex => run::<backend::codex::Codex>(provider, init, windows).await,
+        Provider::Claude => run::<backend::claude::Claude>(provider, init, windows).await,
         Provider::Opencode => run::<backend::opencode::Opencode>(provider, init, windows).await,
-        Provider::Ollama => {
-            run::<backend::ollama_cloud::OllamaCloud>(provider, init, windows).await
-        }
+        Provider::Ollama => run::<backend::ollama::OllamaCloud>(provider, init, windows).await,
     }
 }
 
@@ -107,7 +105,7 @@ async fn query(init: backend::Init, provider: Provider, windows: &[Window]) -> R
 /// are classified.
 async fn run<B>(provider: Provider, init: backend::Init, windows: &[Window]) -> Report
 where
-    B: backend::Provider<InitArgs = backend::Init>,
+    B: backend::Backend<InitArgs = backend::Init>,
 {
     tracing::info!(provider = provider.name(), "querying provider");
     let mut report = Report {
@@ -183,7 +181,7 @@ mod tests {
     macro_rules! scripted {
         ($name:ident, $init:expr, $query:expr, $close:expr) => {
             struct $name;
-            impl backend::Provider for $name {
+            impl backend::Backend for $name {
                 type Error = ScriptedError;
                 type InitArgs = backend::Init;
                 const ABSENT_MESSAGE: &str = "scripted absence";

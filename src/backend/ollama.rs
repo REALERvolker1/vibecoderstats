@@ -1,7 +1,7 @@
 //! Ollama Cloud usage over Ollama's documented balance endpoint, with
 //! either an API key or an SSH-signed request.
 
-use super::{HttpError, Init, Provider, get_json};
+use super::{Backend, HttpError, Init, get_json};
 use crate::{
     auth::{self, ollama::Credentials},
     usage::{self, Reset, UsageWindows, Window},
@@ -32,7 +32,7 @@ pub enum Error {
     Remaining,
 }
 
-impl Provider for OllamaCloud {
+impl Backend for OllamaCloud {
     type Error = Error;
     type InitArgs = Init;
 

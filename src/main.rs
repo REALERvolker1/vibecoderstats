@@ -236,7 +236,7 @@ fn ingest(provider: IngestProvider, max_response_bytes: usize) -> ExitCode {
     };
     let env = auth::Env::from_process(max_response_bytes);
     let result = match provider {
-        IngestProvider::Claude => backend::anthropic::ingest_statusline(&bytes, &env),
+        IngestProvider::Claude => backend::claude::ingest_statusline(&bytes, &env),
     };
     match result {
         Ok(windows) => {

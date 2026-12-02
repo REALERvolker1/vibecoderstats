@@ -11,7 +11,7 @@
 //! that path is opt-in. When enabled it takes precedence, with the cache
 //! as its fallback.
 
-use super::{Init, Provider};
+use super::{Backend, Init};
 use crate::{
     auth::{self, Env},
     usage::{self, UsageWindow, UsageWindows, Window},
@@ -70,7 +70,7 @@ pub enum Error {
     Clock,
 }
 
-impl Provider for Claude {
+impl Backend for Claude {
     type Error = Error;
     type InitArgs = Init;
 
