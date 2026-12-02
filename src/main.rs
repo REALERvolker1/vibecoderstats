@@ -1,6 +1,7 @@
 mod auth;
 mod backend;
 mod clock;
+mod config;
 mod output;
 mod provider;
 mod usage;
@@ -11,8 +12,18 @@ use smallvec::SmallVec;
 use std::{env, process::ExitCode, time::Duration};
 use usage::Window;
 
+/// The trailing help section: every environment variable the tool honors,
+/// documented where people look for configuration.
+const ENV_HELP: &str = "\
+Environment:
+  NO_COLOR              disable ANSI color in logs; any nonempty value counts
+  FORCE_COLOR           force ANSI color in logs; any nonempty value counts
+  RUST_LOG              log filter for debug builds, in tracing's EnvFilter syntax
+  MAX_RESPONSE_BYTES    payload cap for every bounded read (default 1048576)
+  TOKIO_WORKER_THREADS  runtime worker threads (default: from parallelism)";
+
 #[derive(Parser, Debug)]
-#[command(version, about, long_about = None)]
+#[command(version, about, long_about = None, after_help = ENV_HELP)]
 struct Cli {
     /// Providers to query; defaults to all. Repeat or separate with commas.
     #[arg(short, long, value_enum, value_delimiter = ',', num_args = 1..)]
@@ -32,40 +43,9 @@ struct Cli {
     follow_redirects: bool,
     /// Payload cap for everything read from an unbounded source: HTTP
     /// responses, credential files, subprocess output, statusline stdin.
-    #[arg(
-        long,
-        env = "MAX_RESPONSE_BYTES",
-        default_value_t = auth::DEFAULT_MAX_RESPONSE_BYTES
-    )]
-    max_response_bytes: usize,
-    /// Disable ANSI color in log output. Any nonempty value counts
-    /// (<https://no-color.org>).
-    #[arg(
-        long = "no-color",
-        env = "NO_COLOR",
-        action = clap::ArgAction::SetTrue,
-        value_parser = present
-    )]
-    no_color: bool,
-    /// Force ANSI color in log output. Any nonempty value counts
-    /// (<https://force-color.org>).
-    #[arg(
-        long = "force-color",
-        env = "FORCE_COLOR",
-        action = clap::ArgAction::SetTrue,
-        value_parser = present
-    )]
-    force_color: bool,
-    /// Log filter override in tracing's EnvFilter syntax. Debug builds read
-    /// it before logging starts; release builds keep their own default.
-    #[arg(long = "log-filter", env = "RUST_LOG")]
-    log_filter: Option<String>,
-    /// Worker threads for the runtime. Reserved for the multi-threaded
-    /// runtime; Tokio reads the variable directly, documented here so it is
-    /// discoverable.
-    #[cfg(feature = "rt-multi-thread")]
-    #[arg(long = "worker-threads", env = "TOKIO_WORKER_THREADS")]
-    worker_threads: Option<String>,
+    /// Defaults to MAX_RESPONSE_BYTES, then to a sane bound.
+    #[arg(long)]
+    max_response_bytes: Option<usize>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -106,21 +86,15 @@ fn selection<T: Copy + PartialEq>(values: Vec<T>, defaults: &[T]) -> SmallVec<[T
     selected
 }
 
-/// Value parser for presence-only environment flags: any nonempty value
-/// counts, an empty one does not (<https://no-color.org>). An explicit CLI
-/// flag routes through here as "true".
-fn present(value: &str) -> Result<bool, String> {
-    Ok(!value.is_empty())
-}
-
 fn main() -> ExitCode {
     use tracing::{debug, error, trace};
     let cli = Cli::parse();
+    let config = config::Config::from_process();
 
     tracing_subscriber::fmt()
-        .with_ansi(if cli.no_color {
+        .with_ansi(if config.no_color {
             false // https://no-color.org
-        } else if cli.force_color {
+        } else if config.force_color {
             true // https://force-color.org
         } else {
             std::io::IsTerminal::is_terminal(&std::io::stderr())
@@ -137,7 +111,7 @@ fn main() -> ExitCode {
                 .into(),
             );
             if cfg!(debug_assertions) {
-                if cli.log_filter.is_some() {
+                if config.rust_log {
                     // ostensibly the user knows what they're doing in dev
                     b.from_env().expect("Bad user-provided level filter")
                 } else {
@@ -167,9 +141,15 @@ fn main() -> ExitCode {
         error!(location, "internal error");
     }));
 
+    // The cap precedence: explicit flag, then MAX_RESPONSE_BYTES, then the
+    // default.
+    let max_response_bytes = cli
+        .max_response_bytes
+        .or(config.max_response_bytes)
+        .unwrap_or(auth::DEFAULT_MAX_RESPONSE_BYTES);
     if let Some(command) = cli.command {
         return match command {
-            Command::Ingest { provider } => ingest(provider, cli.max_response_bytes),
+            Command::Ingest { provider } => ingest(provider, max_response_bytes),
         };
     }
     let providers = selection(cli.provider, Provider::value_variants());
@@ -200,15 +180,16 @@ fn main() -> ExitCode {
     let path = env::var_os("PATH").unwrap_or_default();
     let init = backend::Init {
         client,
-        env: auth::Env::from_process(cli.max_response_bytes),
+        env: auth::Env::from_process(max_response_bytes),
         path,
     };
 
     #[cfg(feature = "rt-multi-thread")]
     let mut rt = {
         let mut rt = tokio::runtime::Builder::new_multi_thread();
-        if let Some(wthreads) = cli.worker_threads {
-            debug!("Detected worker threads override: {:#?}", wthreads);
+        if let Some(threads) = config.worker_threads {
+            rt.worker_threads(threads);
+            debug!("Using {threads} worker threads from TOKIO_WORKER_THREADS");
         } else if let Ok(nproc) = std::thread::available_parallelism() {
             // We clamp this to be respectful to other processes on the system. Increase
             // if we start having problems
@@ -334,14 +315,5 @@ mod tests {
             selected.as_slice(),
             [Window::Weekly, Window::Monthly].as_slice()
         );
-    }
-
-    #[test]
-    fn presence_flags_follow_nonempty_semantics() {
-        assert!(present("anything").unwrap());
-        assert!(present("0").unwrap());
-        assert!(!present("").unwrap());
-        // An explicit CLI flag routes through the parser as "true".
-        assert!(present("true").unwrap());
     }
 }
