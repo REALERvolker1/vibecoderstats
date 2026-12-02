@@ -27,7 +27,7 @@ nix run github:REALERvolker1/vibecoderstats
 nix develop github:REALERvolker1/vibecoderstats   # or a dev shell
 ```
 
-Local release builds are optimized for the building machine's CPU unless `RUSTFLAGS` already chooses one; `scripts/build-release.sh` and `PKGBUILD` carry the same guard. Nix builds stay portable instead: results are cached and substituted across machines.
+Local release builds are optimized for the building machine's CPU unless `RUSTFLAGS` is defined — even an empty value counts, since it may be an intentional opt-out; `scripts/build-release.sh` and `PKGBUILD` carry the same guard. Nix builds stay portable instead: results are cached and substituted across machines.
 
 ## Usage
 

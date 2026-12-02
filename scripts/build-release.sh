@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Release build, optimized for the building machine's CPU — unless the
-# caller already chose a target CPU via RUSTFLAGS. The same guard appears
-# in PKGBUILD (for AUR builds) and flake.nix (for Nix builds).
+# caller has defined RUSTFLAGS, in which case they are in control: even an
+# empty RUSTFLAGS may be an intentional opt-out. The same guard appears in
+# PKGBUILD (for AUR builds). flake.nix deliberately builds portable instead.
 set -euo pipefail
 
-if [[ ${RUSTFLAGS-} != *target-cpu* ]]; then
+if [[ ! -v RUSTFLAGS ]]; then
     export RUSTFLAGS='-C target-cpu=native'
 fi
 

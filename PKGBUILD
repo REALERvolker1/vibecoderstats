@@ -32,9 +32,10 @@ pkgver() {
 build() {
     cd "${srcdir}/${pkgname%-git}"
     # Release build optimized for the building machine's CPU — AUR packages
-    # build locally, so native is safe here — unless the caller already
-    # chose a target CPU. Same guard as scripts/build-release.sh.
-    if [[ ${RUSTFLAGS-} != *target-cpu* ]]; then
+    # build locally, so native is safe here. A defined RUSTFLAGS, even an
+    # empty one, means the caller is in control; only an unset variable
+    # gets our override. Same guard as scripts/build-release.sh.
+    if [[ ! -v RUSTFLAGS ]]; then
         export RUSTFLAGS='-C target-cpu=native'
     fi
     cargo build --release --locked
