@@ -14,12 +14,17 @@ sha256sums=('SKIP')
 
 pkgver() {
     cd "${srcdir}/${pkgname%-git}"
-    # v1.2.3 -> 1.2.3; v1.2.3-5-gabcdef -> 1.2.3.r5.gabcdef
-    git describe --long --tags 2>/dev/null |
-        sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g' ||
-        printf "0.1.0.r%s.%s" \
-            "$(git rev-list --count HEAD)" \
-            "$(git rev-parse --short HEAD)"
+    # v1.2.3 -> 1.2.3; v1.2.3-5-gabcdef -> 1.2.3.r5.gabcdef. Before the
+    # first tag, fall back to a revision count.
+    local version
+    version="$(
+        git describe --long --tags 2>/dev/null |
+            sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+    )"
+    if [[ -z $version ]]; then
+        version="0.1.0.r$(git rev-list --count HEAD).$(git rev-parse --short HEAD)"
+    fi
+    printf '%s' "$version"
 }
 
 build() {
