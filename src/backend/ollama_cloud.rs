@@ -20,8 +20,6 @@ pub struct OllamaCloud {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("Ollama Cloud is not set up; set OLLAMA_API_KEY or sign in with the Ollama CLI")]
-    Absent,
     #[error(transparent)]
     Auth(#[from] auth::ollama::Error),
     #[error(transparent)]
@@ -38,19 +36,18 @@ impl Provider for OllamaCloud {
     type Error = Error;
     type InitArgs = Init;
 
-    fn is_absent(error: &Self::Error) -> bool {
-        matches!(error, Error::Absent)
-    }
+    const ABSENT_MESSAGE: &str =
+        "Ollama Cloud is not set up; set OLLAMA_API_KEY or sign in with the Ollama CLI";
 
-    async fn init(init: Self::InitArgs) -> Result<Self, Self::Error> {
+    async fn init(init: Self::InitArgs) -> Result<Option<Self>, Self::Error> {
         let Some(credentials) = auth::ollama::load(&init.env)? else {
-            return Err(Error::Absent);
+            return Ok(None);
         };
-        Ok(Self {
+        Ok(Some(Self {
             client: init.client,
             max_response_bytes: init.env.max_response_bytes(),
             credentials,
-        })
+        }))
     }
 
     async fn query_limits(&mut self) -> Result<UsageWindows, Self::Error> {

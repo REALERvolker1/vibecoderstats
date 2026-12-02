@@ -33,10 +33,6 @@ pub struct Codex {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error(
-        "Codex is not installed or signed out; sign in with the Codex CLI or set CODEX_ACCESS_TOKEN"
-    )]
-    Absent,
     #[error(transparent)]
     Auth(#[from] auth::Error),
     #[error(transparent)]
@@ -69,27 +65,25 @@ impl Provider for Codex {
     type Error = Error;
     type InitArgs = Init;
 
-    fn is_absent(error: &Self::Error) -> bool {
-        matches!(error, Error::Absent)
-    }
+    const ABSENT_MESSAGE: &str = "Codex is not installed or signed out; sign in with the Codex CLI or set CODEX_ACCESS_TOKEN";
 
-    async fn init(init: Self::InitArgs) -> Result<Self, Self::Error> {
+    async fn init(init: Self::InitArgs) -> Result<Option<Self>, Self::Error> {
         // The HTTP fallback runs on saved credentials alone; the app-server
         // needs the CLI. Either is enough.
         let credentials = auth::codex::load(&init.env)?;
         let app_server = AppServer::spawn(&init.env, &init.path).await;
         if credentials.is_none() && app_server.is_none() {
-            return Err(Error::Absent);
+            return Ok(None);
         }
         if app_server.is_some() {
             tracing::debug!("codex app-server available");
         }
-        Ok(Self {
+        Ok(Some(Self {
             client: init.client,
             max_response_bytes: init.env.max_response_bytes(),
             credentials,
             app_server,
-        })
+        }))
     }
 
     async fn query_limits(&mut self) -> Result<UsageWindows, Self::Error> {
@@ -108,7 +102,10 @@ impl Provider for Codex {
             }
         }
         let Some(credentials) = self.credentials.as_ref() else {
-            return Err(Error::Absent);
+            // Unreachable: init refuses to start with neither an
+            // app-server nor credentials, and the app-server failure above
+            // already propagated without them.
+            unreachable!("init guarantees a query source")
         };
         // The one place the Codex token is exposed: building the request.
         let mut request = self

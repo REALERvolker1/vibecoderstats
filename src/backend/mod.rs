@@ -27,17 +27,24 @@ pub struct Init {
 /// Common provider interface, to be used by the runtime
 pub trait Provider: Sized {
     type Error: std::error::Error;
+    /// What a backend needs to start. Threading the whole context through
+    /// `init` — paths, the shared client, the snapshot — keeps backends
+    /// free of global state: anything they need is handed to them.
     type InitArgs;
-    /// Whether an init failure means the provider is absent (CLI missing,
-    /// signed out, no credential source) rather than broken. Absent
-    /// providers are skipped without failing the run.
-    fn is_absent(error: &Self::Error) -> bool;
-    /// Starts provider-specific stuff
-    fn init(params: Self::InitArgs) -> impl Future<Output = Result<Self, Self::Error>>;
+    /// The guidance shown when `init` reports absence. Absence means there
+    /// is nothing to authenticate with: CLI missing, signed out, or no
+    /// statusline cache. It is skipped, not failed.
+    const ABSENT_MESSAGE: &'static str;
+    /// Starts provider-specific stuff. `Ok(None)` means absent; every other
+    /// error is a real failure and fails the run.
+    fn init(params: Self::InitArgs) -> impl Future<Output = Result<Option<Self>, Self::Error>>;
     /// Runs the limit query
     fn query_limits(&mut self) -> impl Future<Output = Result<UsageWindows, Self::Error>>;
     /// Called before the provider is dropped, to allow time to gracefully
-    /// exit, deauth, etc.
+    /// exit, deauth, etc. This cannot live in `Drop`: async code cannot run
+    /// there, and spawning a task during unwinding would be irresponsible.
+    /// Backends with graceful-exit needs override it; the no-op is the
+    /// default.
     fn close(&mut self) -> impl Future<Output = Result<(), Self::Error>> {
         core::future::ready(Ok(()))
     }

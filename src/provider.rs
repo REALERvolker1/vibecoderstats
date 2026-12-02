@@ -7,7 +7,6 @@ use crate::{
 use clap::ValueEnum;
 use serde::Serialize;
 use smallvec::SmallVec;
-use std::error::Error as StdError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -114,8 +113,21 @@ where
         message: None,
     };
     let mut backend = match B::init(init).await {
-        Ok(backend) => backend,
-        Err(error) => return init_failure(provider, &error, B::is_absent(&error)),
+        // Absence is expected on machines that simply do not use a
+        // provider; it is skipped, not failed.
+        Ok(None) => {
+            tracing::info!(provider = provider.name(), "provider absent");
+            report.status = Status::Absent;
+            report.message = Some(B::ABSENT_MESSAGE.into());
+            return report;
+        }
+        Ok(Some(backend)) => backend,
+        Err(error) => {
+            tracing::warn!(provider = provider.name(), error = %error, "provider init failed");
+            report.status = Status::Error;
+            report.message = Some(error.to_string());
+            return report;
+        }
     };
     match backend.query_limits().await {
         Ok(found) => {
@@ -141,26 +153,6 @@ where
         tracing::warn!(provider = provider.name(), error = %error, "provider close failed");
     }
     report
-}
-
-fn init_failure(provider: Provider, error: &impl StdError, absent: bool) -> Report {
-    // Absence is expected on machines that simply do not use a provider;
-    // anything else is a real failure worth flagging.
-    if absent {
-        tracing::info!(provider = provider.name(), "provider absent");
-    } else {
-        tracing::warn!(provider = provider.name(), error = %error, "provider init failed");
-    }
-    Report {
-        provider,
-        status: if absent {
-            Status::Absent
-        } else {
-            Status::Error
-        },
-        windows: UsageWindows::new(),
-        message: Some(error.to_string()),
-    }
 }
 
 #[cfg(test)]

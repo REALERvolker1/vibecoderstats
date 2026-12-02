@@ -31,11 +31,11 @@ const CACHE_FILE: &str = "claude.json";
 #[cfg(feature = "claude-oauth")]
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 
-// The absent message depends on what this build can even attempt.
+// Absence guidance depends on what this build can even attempt.
 #[cfg(feature = "claude-oauth")]
-const ABSENT_MESSAGE: &str = "Claude Code is not signed in and no statusline usage is cached; sign in with the Claude CLI, set CLAUDE_CODE_OAUTH_TOKEN, or add `vibecoderstats ingest claude` to your Claude Code statusline (see README)";
+const ABSENCE_GUIDANCE: &str = "Claude Code is not signed in and no statusline usage is cached; sign in with the Claude CLI, set CLAUDE_CODE_OAUTH_TOKEN, or add `vibecoderstats ingest claude` to your Claude Code statusline (see README)";
 #[cfg(not(feature = "claude-oauth"))]
-const ABSENT_MESSAGE: &str = "Claude Code statusline usage is not cached yet; add `vibecoderstats ingest claude` to your Claude Code statusline command (see README)";
+const ABSENCE_GUIDANCE: &str = "Claude Code statusline usage is not cached yet; add `vibecoderstats ingest claude` to your Claude Code statusline command (see README)";
 
 pub struct Claude {
     #[cfg(feature = "claude-oauth")]
@@ -49,8 +49,6 @@ pub struct Claude {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{ABSENT_MESSAGE}")]
-    Absent,
     #[cfg(feature = "claude-oauth")]
     #[error(transparent)]
     Auth(#[from] auth::claude::Error),
@@ -76,23 +74,21 @@ impl Provider for Claude {
     type Error = Error;
     type InitArgs = Init;
 
-    fn is_absent(error: &Self::Error) -> bool {
-        matches!(error, Error::Absent)
-    }
+    const ABSENT_MESSAGE: &str = ABSENCE_GUIDANCE;
 
-    async fn init(init: Self::InitArgs) -> Result<Self, Self::Error> {
+    async fn init(init: Self::InitArgs) -> Result<Option<Self>, Self::Error> {
         #[cfg(feature = "claude-oauth")]
         let credentials = auth::claude::load(&init.env, &init.path).await?;
         let cache = read_cache(&init.env)?;
-        if cache.is_none() {
-            #[cfg(feature = "claude-oauth")]
-            if credentials.is_none() {
-                return Err(Error::Absent);
-            }
-            #[cfg(not(feature = "claude-oauth"))]
-            return Err(Error::Absent);
+        // Without the OAuth feature, the cache is the only source.
+        #[cfg(feature = "claude-oauth")]
+        let present = cache.is_some() || credentials.is_some();
+        #[cfg(not(feature = "claude-oauth"))]
+        let present = cache.is_some();
+        if !present {
+            return Ok(None);
         }
-        Ok(Self {
+        Ok(Some(Self {
             #[cfg(feature = "claude-oauth")]
             client: init.client,
             #[cfg(feature = "claude-oauth")]
@@ -100,7 +96,7 @@ impl Provider for Claude {
             #[cfg(feature = "claude-oauth")]
             credentials,
             cache,
-        })
+        }))
     }
 
     async fn query_limits(&mut self) -> Result<UsageWindows, Self::Error> {
@@ -117,8 +113,10 @@ impl Provider for Claude {
             }
         }
         let Some(cache) = self.cache.as_ref() else {
-            // init guarantees at least one source; unreachable in practice.
-            return Err(Error::Absent);
+            // Unreachable: init refuses to start with neither credentials
+            // nor a cache, and the OAuth failure above already propagated
+            // without a cache.
+            unreachable!("init guarantees a query source")
         };
         Ok(cache.windows.clone().into())
     }
