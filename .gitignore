@@ -1,1 +1,4 @@
 /target
+
+# Generated for AUR submissions; the AUR repo carries it, this one must not.
+.SRCINFO
