@@ -7,6 +7,8 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/REALERvolker1/vibecoderstats"
 license=('MIT OR Apache-2.0')
 makedepends=('cargo' 'git')
+# native-tls links OpenSSL; rust's unwinder links libgcc_s.
+depends=('gcc-libs' 'openssl')
 provides=('vibecoderstats')
 conflicts=('vibecoderstats')
 source=("git+${url}.git")
