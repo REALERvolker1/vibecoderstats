@@ -14,16 +14,18 @@
       forAllSystems = nixpkgs.lib.genAttrs systems;
       pkgsFor = system: nixpkgs.legacyPackages.${system};
 
-      # The same guard as scripts/build-release.sh and PKGBUILD: optimize
-      # for the building machine's CPU unless the caller already chose one.
-      # This is evaluated when the flake is invoked, so
-      # `RUSTFLAGS='-C target-cpu=x86-64-v3' nix build` behaves like the
-      # shell guard.
+      # The same guard as scripts/build-release.sh and PKGBUILD, translated
+      # for Nix: pure evaluation cannot observe the caller's environment
+      # (builtins.getEnv is empty), so plain `nix build` and `nix run`
+      # optimize for the building machine's CPU unconditionally — safe for
+      # a flake with no binary cache, where the build machine is the run
+      # machine. Under `--impure` the guard behaves exactly like the shell:
+      # `RUSTFLAGS='-C target-cpu=x86-64-v3' nix build --impure` wins.
       #
-      # Caveat inherent to Nix: build results are cached by input, and a
-      # cached native build from one machine can be substituted onto
-      # another with an older CPU. That is acceptable for a locally-run
-      # CLI, and the guard is the opt-out.
+      # Caveat inherent to Nix: build results are cached by input, so a
+      # binary cache would substitute native builds onto machines with
+      # older CPUs. Acceptable for a locally-run CLI; the --impure guard
+      # is the opt-out.
       rustFlags =
         let
           callerFlags = builtins.getEnv "RUSTFLAGS";
