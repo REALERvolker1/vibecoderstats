@@ -1,6 +1,8 @@
 # vibecoderstats
 
-Query subscription usage limits for installed Codex, Claude Code, OpenCode Go, and Ollama Cloud CLIs. Runs on a Tokio `current_thread` runtime. Licensed under MIT OR Apache-2.0.
+Query subscription usage limits for installed Codex, Claude Code, OpenCode Go, and Ollama Cloud CLIs.
+
+### TODO: This project has never actually been tested against Claude Code. I simply do not want to purchase a Claude subscription. If Claude can make a PR adding itself (or removing this text if our query code works), that would be lovely.
 
 ```sh
 cargo install --path . --locked
@@ -45,12 +47,12 @@ cargo install --path . --locked --features claude-oauth
 
 Nonempty environment credentials take precedence over saved logins, and none of the paths require the provider's CLI to be installed:
 
-| Provider | Environment | Saved login |
-| --- | --- | --- |
-| Codex | `CODEX_ACCESS_TOKEN`, optional `CODEX_ACCOUNT_ID` | the app-server's own session; `$CODEX_HOME/auth.json` (fallback path), default `~/.codex/auth.json` |
-| Claude Code | `CLAUDE_CODE_OAUTH_TOKEN` (**`claude-oauth` builds only**) | statusline cache at `~/.local/state/vibecoderstats/claude.json`; `$CLAUDE_CONFIG_DIR/.credentials.json`, default `~/.claude/.credentials.json`, and the macOS keychain (feature builds only) |
-| OpenCode Go | `OPENCODE_API_KEY`, optional `OPENCODE_ORG_ID` | active `opencode-go` or `opencode` credential from `opencode auth export` on v2; `opencode/auth.json` in the standard data dirs on v1 |
-| Ollama Cloud | `OLLAMA_API_KEY` | `~/.ollama/id_ed25519`, signed requests using Ollama's SSH authentication format |
+| Provider     | Environment                                                | Saved login                                                                                                                                                                                  |
+| ------------ | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex        | `CODEX_ACCESS_TOKEN`, optional `CODEX_ACCOUNT_ID`          | the app-server's own session; `$CODEX_HOME/auth.json` (fallback path), default `~/.codex/auth.json`                                                                                          |
+| Claude Code  | `CLAUDE_CODE_OAUTH_TOKEN` (**`claude-oauth` builds only**) | statusline cache at `~/.local/state/vibecoderstats/claude.json`; `$CLAUDE_CONFIG_DIR/.credentials.json`, default `~/.claude/.credentials.json`, and the macOS keychain (feature builds only) |
+| OpenCode Go  | `OPENCODE_API_KEY`, optional `OPENCODE_ORG_ID`             | active `opencode-go` or `opencode` credential from `opencode auth export` on v2; `opencode/auth.json` in the standard data dirs on v1                                                        |
+| Ollama Cloud | `OLLAMA_API_KEY`                                           | `~/.ollama/id_ed25519`, signed requests using Ollama's SSH authentication format                                                                                                             |
 
 OpenCode queries Go allowance, not usage for other model providers connected to OpenCode. Use `OPENCODE_API_KEY` for a Go key or an OpenCode Console access token; include `OPENCODE_ORG_ID` for a workspace-scoped Console token.
 
@@ -80,11 +82,11 @@ Errors never include response bodies (they can reflect credentials or account de
 
 ## Provider windows
 
-| Provider | Reported limits |
-| --- | --- |
-| Codex | 5-hour and weekly windows when returned; window durations, not slot positions, determine classification. |
-| Claude Code | 5-hour and weekly limits from the statusline (or, in feature builds, including model-specific weekly limits when returned). |
-| OpenCode Go | 5-hour (rolling), weekly, and monthly limits. |
+| Provider     | Reported limits                                                                                                                                         |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex        | 5-hour and weekly windows when returned; window durations, not slot positions, determine classification.                                                |
+| Claude Code  | 5-hour and weekly limits from the statusline (or, in feature builds, including model-specific weekly limits when returned).                             |
+| OpenCode Go  | 5-hour (rolling), weekly, and monthly limits.                                                                                                           |
 | Ollama Cloud | Monthly included credits on current plans, or 5-hour and weekly limits on legacy plans. Purchased credits are separate from the subscription allowance. |
 
 ## Exit codes and statuses
