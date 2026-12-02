@@ -39,7 +39,7 @@ struct Cli {
     )]
     max_response_bytes: usize,
     /// Disable ANSI color in log output. Any nonempty value counts
-    /// (https://no-color.org).
+    /// (<https://no-color.org>).
     #[arg(
         long = "no-color",
         env = "NO_COLOR",
@@ -48,7 +48,7 @@ struct Cli {
     )]
     no_color: bool,
     /// Force ANSI color in log output. Any nonempty value counts
-    /// (https://force-color.org).
+    /// (<https://force-color.org>).
     #[arg(
         long = "force-color",
         env = "FORCE_COLOR",
@@ -107,7 +107,7 @@ fn selection<T: Copy + PartialEq>(values: Vec<T>, defaults: &[T]) -> SmallVec<[T
 }
 
 /// Value parser for presence-only environment flags: any nonempty value
-/// counts, an empty one does not (https://no-color.org). An explicit CLI
+/// counts, an empty one does not (<https://no-color.org>). An explicit CLI
 /// flag routes through here as "true".
 fn present(value: &str) -> Result<bool, String> {
     Ok(!value.is_empty())
