@@ -17,7 +17,6 @@ pub enum Window {
 }
 
 impl Window {
-    pub const ALL: [Self; 3] = [Self::FiveHour, Self::Weekly, Self::Monthly];
     pub fn label(self) -> &'static str {
         match self {
             Self::FiveHour => "5hr",

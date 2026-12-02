@@ -38,12 +38,10 @@ pub trait Provider: Sized {
     fn query_limits(&mut self) -> impl Future<Output = Result<UsageWindows, Self::Error>>;
     /// Called before the provider is dropped, to allow time to gracefully
     /// exit, deauth, etc.
-    fn close(&mut self) -> impl Future<Output = Result<(), Self::Error>>;
+    fn close(&mut self) -> impl Future<Output = Result<(), Self::Error>> {
+        core::future::ready(Ok(()))
+    }
 }
-
-/// Usage responses are capped: a usage payload is kilobytes, so a MiB is a
-/// generous bound against corrupted or hostile endpoints.
-pub(crate) const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// A usage-JSON GET with credentials kept out of every error: request
 /// failures are generic, HTTP failures carry only status-derived advice,
@@ -52,8 +50,11 @@ pub(crate) const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 pub enum HttpError {
     #[error("HTTPS request failed (network, TLS, or timeout)")]
     Request(#[source] reqwest::Error),
-    #[error("the usage response exceeds {MAX_RESPONSE_BYTES} bytes")]
-    Oversized,
+    #[error("the usage response ({resp_partial_size}) exceeds {max_size} bytes")]
+    Oversized {
+        resp_partial_size: usize,
+        max_size: usize,
+    },
     #[error("usage endpoint returned invalid or unexpected JSON")]
     Body(#[source] serde_json::Error),
     #[error("usage request returned HTTP {status}{advice}")]
@@ -100,6 +101,7 @@ impl From<reqwest::StatusCode> for Advice {
 /// Send a usage request and parse its JSON body, bounded and sanitized.
 pub(crate) async fn get_json<T: DeserializeOwned>(
     request: reqwest::RequestBuilder,
+    max_response_bytes: usize,
 ) -> Result<T, HttpError> {
     let mut response = request.send().await.map_err(HttpError::Request)?;
     let status = response.status();
@@ -115,11 +117,15 @@ pub(crate) async fn get_json<T: DeserializeOwned>(
     let capacity = response
         .content_length()
         .unwrap_or(0)
-        .min(MAX_RESPONSE_BYTES as u64) as usize;
+        .min(max_response_bytes as u64) as usize;
     let mut body = Vec::with_capacity(capacity);
     while let Some(chunk) = response.chunk().await.map_err(HttpError::Request)? {
-        if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
-            return Err(HttpError::Oversized);
+        let resp_partial_size = body.len() + chunk.len();
+        if resp_partial_size > max_response_bytes {
+            return Err(HttpError::Oversized {
+                max_size: max_response_bytes,
+                resp_partial_size,
+            });
         }
         body.extend_from_slice(&chunk);
     }
@@ -165,6 +171,7 @@ mod tests {
             reqwest::Client::new()
                 .get(format!("http://{address}"))
                 .bearer_auth("secret-token"),
+            1024 * 1024,
         )
         .await
         .unwrap_err();
@@ -180,10 +187,12 @@ mod tests {
         let address = serve_once(
             "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"value\":42}\n",
         );
-        let body: serde_json::Value =
-            get_json(reqwest::Client::new().get(format!("http://{address}")))
-                .await
-                .unwrap();
+        let body: serde_json::Value = get_json(
+            reqwest::Client::new().get(format!("http://{address}")),
+            1024 * 1024,
+        )
+        .await
+        .unwrap();
         assert_eq!(body["value"], 42);
     }
 }

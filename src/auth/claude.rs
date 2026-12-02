@@ -50,7 +50,7 @@ pub async fn load(env: &Env, path: &OsStr) -> Result<Option<Credentials>, Error>
     let mut config = env.directory("CLAUDE_CONFIG_DIR", ".claude")?;
     // Reuse the owned buffer rather than allocating a second path.
     config.push(".credentials.json");
-    if let Some(saved) = read_json::<ClaudeAuth>(&config)? {
+    if let Some(saved) = read_json::<ClaudeAuth>(env, &config)? {
         return Ok(oauth(saved));
     }
     #[cfg(target_os = "macos")]

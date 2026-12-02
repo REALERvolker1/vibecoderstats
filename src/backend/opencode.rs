@@ -15,6 +15,7 @@ const USAGE_URL: &str = "https://opencode.ai/inference/go/v1/usage";
 
 pub struct Opencode {
     client: reqwest::Client,
+    max_response_bytes: usize,
     credentials: Credentials,
 }
 
@@ -46,6 +47,7 @@ impl Provider for Opencode {
         };
         Ok(Self {
             client: init.client,
+            max_response_bytes: init.env.max_response_bytes(),
             credentials,
         })
     }
@@ -59,12 +61,7 @@ impl Provider for Opencode {
         if let Some(org) = &self.credentials.org {
             request = request.header("x-opencode-org-id", org);
         }
-        opencode(get_json(request).await?)
-    }
-
-    async fn close(&mut self) -> Result<(), Self::Error> {
-        // HTTP only: nothing to shut down.
-        Ok(())
+        opencode(get_json(request, self.max_response_bytes).await?)
     }
 }
 

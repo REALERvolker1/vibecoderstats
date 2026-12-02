@@ -21,15 +21,15 @@ pub enum Provider {
 }
 
 impl Provider {
-    pub const ALL: [Self; 4] = [Self::Codex, Self::Claude, Self::Opencode, Self::Ollama];
-
-    pub const fn executable(self) -> &'static str {
-        match self {
-            Self::Codex => "codex",
-            Self::Claude => "claude",
-            Self::Opencode => "opencode",
-            Self::Ollama => "ollama",
-        }
+    /// The CLI value name doubles as the executable name and the display
+    /// label. Derived from the clap metadata so identity has one source of
+    /// truth. Clap hands back an owned `PossibleValue`, so the name comes
+    /// back owned too.
+    pub fn name(self) -> String {
+        self.to_possible_value()
+            .expect("no provider variant is hidden")
+            .get_name()
+            .to_owned()
     }
 }
 
@@ -106,7 +106,7 @@ async fn run<B>(provider: Provider, init: backend::Init, windows: &[Window]) -> 
 where
     B: backend::Provider<InitArgs = backend::Init>,
 {
-    tracing::info!(provider = provider.executable(), "querying provider");
+    tracing::info!(provider = provider.name(), "querying provider");
     let mut report = Report {
         provider,
         status: Status::Ok,
@@ -131,14 +131,14 @@ where
             }
         }
         Err(error) => {
-            tracing::warn!(provider = provider.executable(), error = %error, "provider query failed");
+            tracing::warn!(provider = provider.name(), error = %error, "provider query failed");
             report.status = Status::Error;
             report.message = Some(error.to_string());
         }
     }
     // Best effort: a failed close never spoils a finished query.
     if let Err(error) = backend.close().await {
-        tracing::warn!(provider = provider.executable(), error = %error, "provider close failed");
+        tracing::warn!(provider = provider.name(), error = %error, "provider close failed");
     }
     report
 }
@@ -147,9 +147,9 @@ fn init_failure(provider: Provider, error: &impl StdError, absent: bool) -> Repo
     // Absence is expected on machines that simply do not use a provider;
     // anything else is a real failure worth flagging.
     if absent {
-        tracing::info!(provider = provider.executable(), "provider absent");
+        tracing::info!(provider = provider.name(), "provider absent");
     } else {
-        tracing::warn!(provider = provider.executable(), error = %error, "provider init failed");
+        tracing::warn!(provider = provider.name(), error = %error, "provider init failed");
     }
     Report {
         provider,
@@ -180,7 +180,7 @@ mod tests {
             path: OsString::from("/nonexistent/vibecoderstats-test"),
         };
         let providers = [Provider::Ollama, Provider::Codex, Provider::Claude];
-        let reports = query_all(init, &providers, &Window::ALL).await;
+        let reports = query_all(init, &providers, Window::value_variants()).await;
         assert_eq!(reports.len(), providers.len());
         for (report, provider) in reports.iter().zip(providers) {
             assert_eq!(report.provider, provider);

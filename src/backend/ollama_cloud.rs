@@ -14,6 +14,7 @@ const BALANCE_URL: &str = "https://ollama.com/api/balance";
 
 pub struct OllamaCloud {
     client: reqwest::Client,
+    max_response_bytes: usize,
     credentials: Credentials,
 }
 
@@ -47,6 +48,7 @@ impl Provider for OllamaCloud {
         };
         Ok(Self {
             client: init.client,
+            max_response_bytes: init.env.max_response_bytes(),
             credentials,
         })
     }
@@ -67,12 +69,7 @@ impl Provider for OllamaCloud {
                     .header("Authorization", authorization)
             }
         };
-        ollama(get_json(request).await?)
-    }
-
-    async fn close(&mut self) -> Result<(), Self::Error> {
-        // HTTP only: nothing to shut down.
-        Ok(())
+        ollama(get_json(request, self.max_response_bytes).await?)
     }
 }
 

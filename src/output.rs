@@ -231,7 +231,7 @@ pub fn pretty(reports: &[Report], windows: &[Window], theme: ThemeSelection) -> 
             let mut reset = reset_time(usage.resets_at.as_ref());
             reset.retain(|c| !c.is_control());
             rows.push(Row {
-                provider: report.provider.executable().into(),
+                provider: report.provider.name(),
                 name,
                 used: usage.used_percent,
                 reset,

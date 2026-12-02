@@ -33,7 +33,7 @@ pub fn load(env: &Env) -> Result<Option<Credentials>, Error> {
     let mut path = env.directory("CODEX_HOME", ".codex")?;
     // Reuse the owned buffer rather than allocating a second path.
     path.push("auth.json");
-    Ok(read_json::<CodexAuth>(&path)?
+    Ok(read_json::<CodexAuth>(env, &path)?
         .and_then(|saved| saved.tokens)
         .filter(|tokens| !tokens.access_token.is_empty())
         .map(|tokens| Credentials {

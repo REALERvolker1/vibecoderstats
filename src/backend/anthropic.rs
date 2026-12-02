@@ -41,6 +41,8 @@ pub struct Claude {
     #[cfg(feature = "claude-oauth")]
     client: reqwest::Client,
     #[cfg(feature = "claude-oauth")]
+    max_response_bytes: usize,
+    #[cfg(feature = "claude-oauth")]
     credentials: Option<auth::claude::Credentials>,
     cache: Option<Cache>,
 }
@@ -94,6 +96,8 @@ impl Provider for Claude {
             #[cfg(feature = "claude-oauth")]
             client: init.client,
             #[cfg(feature = "claude-oauth")]
+            max_response_bytes: init.env.max_response_bytes(),
+            #[cfg(feature = "claude-oauth")]
             credentials,
             cache,
         })
@@ -102,7 +106,7 @@ impl Provider for Claude {
     async fn query_limits(&mut self) -> Result<UsageWindows, Self::Error> {
         #[cfg(feature = "claude-oauth")]
         if let Some(credentials) = self.credentials.as_ref() {
-            match query_oauth(&self.client, credentials).await {
+            match query_oauth(&self.client, credentials, self.max_response_bytes).await {
                 Ok(windows) => return Ok(windows),
                 Err(error) => {
                     if self.cache.is_none() {
@@ -118,17 +122,13 @@ impl Provider for Claude {
         };
         Ok(cache.windows.clone().into())
     }
-
-    async fn close(&mut self) -> Result<(), Self::Error> {
-        // Local files only: nothing to shut down.
-        Ok(())
-    }
 }
 
 #[cfg(feature = "claude-oauth")]
 async fn query_oauth(
     client: &reqwest::Client,
     credentials: &auth::claude::Credentials,
+    max_response_bytes: usize,
 ) -> Result<UsageWindows, Error> {
     let payload = super::get_json::<BTreeMap<String, serde_json::Value>>(
         // The one place the Claude token is exposed: building the request.
@@ -136,6 +136,7 @@ async fn query_oauth(
             .get(USAGE_URL)
             .bearer_auth(credentials.token.expose_secret())
             .header("anthropic-beta", "oauth-2025-04-20"),
+        max_response_bytes,
     )
     .await?;
     claude(payload)
@@ -240,7 +241,7 @@ fn cache_path(env: &Env) -> Result<PathBuf, Error> {
 }
 
 fn read_cache(env: &Env) -> Result<Option<Cache>, Error> {
-    auth::read_json(&cache_path(env)?).map_err(Error::CacheIo)
+    auth::read_json(env, &cache_path(env)?).map_err(Error::CacheIo)
 }
 
 fn write_cache(env: &Env, windows: &[UsageWindow]) -> Result<(), Error> {

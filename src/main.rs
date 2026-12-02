@@ -31,6 +31,41 @@ struct Cli {
     /// redirect target.
     #[arg(long)]
     follow_redirects: bool,
+    /// Payload cap for everything read from an unbounded source: HTTP
+    /// responses, credential files, subprocess output, statusline stdin.
+    #[arg(
+        long,
+        env = "MAX_RESPONSE_BYTES",
+        default_value_t = auth::DEFAULT_MAX_RESPONSE_BYTES
+    )]
+    max_response_bytes: usize,
+    /// Disable ANSI color in log output. Any nonempty value counts
+    /// (https://no-color.org).
+    #[arg(
+        long = "no-color",
+        env = "NO_COLOR",
+        action = clap::ArgAction::SetTrue,
+        value_parser = present
+    )]
+    no_color: bool,
+    /// Force ANSI color in log output. Any nonempty value counts
+    /// (https://force-color.org).
+    #[arg(
+        long = "force-color",
+        env = "FORCE_COLOR",
+        action = clap::ArgAction::SetTrue,
+        value_parser = present
+    )]
+    force_color: bool,
+    /// Log filter override in tracing's EnvFilter syntax. Debug builds read
+    /// it before logging starts; release builds keep their own default.
+    #[arg(long = "log-filter", env = "RUST_LOG")]
+    log_filter: Option<String>,
+    /// Worker threads for the runtime. Reserved for the multi-threaded
+    /// runtime; Tokio reads the variable directly, documented here so it is
+    /// discoverable.
+    #[arg(long = "worker-threads", env = "TOKIO_WORKER_THREADS")]
+    worker_threads: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -71,12 +106,21 @@ fn selection<T: Copy + PartialEq>(values: Vec<T>, defaults: &[T]) -> SmallVec<[T
     selected
 }
 
+/// Value parser for presence-only environment flags: any nonempty value
+/// counts, an empty one does not (https://no-color.org). An explicit CLI
+/// flag routes through here as "true".
+fn present(value: &str) -> Result<bool, String> {
+    Ok(!value.is_empty())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
+    let cli = Cli::parse();
+
     tracing_subscriber::fmt()
-        .with_ansi(if std::env::var_os("NO_COLOR").is_some() {
+        .with_ansi(if cli.no_color {
             false // https://no-color.org
-        } else if std::env::var_os("FORCE_COLOR").is_some() {
+        } else if cli.force_color {
             true // https://force-color.org
         } else {
             std::io::IsTerminal::is_terminal(&std::io::stderr())
@@ -93,7 +137,7 @@ async fn main() -> ExitCode {
                 .into(),
             );
             if cfg!(debug_assertions) {
-                if std::env::var_os("RUST_LOG").is_some() {
+                if cli.log_filter.is_some() {
                     // ostensibly the user knows what they're doing in dev
                     b.from_env().expect("Bad user-provided level filter")
                 } else {
@@ -123,16 +167,15 @@ async fn main() -> ExitCode {
         tracing::error!(location, "internal error");
     }));
 
-    let cli = Cli::parse();
     if let Some(command) = cli.command {
         return match command {
-            Command::Ingest { provider } => ingest(provider),
+            Command::Ingest { provider } => ingest(provider, cli.max_response_bytes),
         };
     }
     #[cfg(unix)]
     clock::init_locale();
-    let providers = selection(cli.provider, &Provider::ALL);
-    let windows = selection(cli.window, &Window::ALL);
+    let providers = selection(cli.provider, Provider::value_variants());
+    let windows = selection(cli.window, Window::value_variants());
     let client = match reqwest::Client::builder()
         // The tool only ever talks to a fixed list of HTTPS endpoints.
         .https_only(true)
@@ -143,7 +186,11 @@ async fn main() -> ExitCode {
         } else {
             reqwest::redirect::Policy::none()
         })
-        .user_agent(concat!("vibecoderstats/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!(
+            env!("CARGO_PKG_NAME"),
+            "/",
+            env!("CARGO_PKG_VERSION")
+        ))
         .build()
     {
         Ok(client) => client,
@@ -155,7 +202,7 @@ async fn main() -> ExitCode {
     let path = env::var_os("PATH").unwrap_or_default();
     let init = backend::Init {
         client,
-        env: auth::Env::from_process(),
+        env: auth::Env::from_process(cli.max_response_bytes),
         path,
     };
     let reports = provider::query_all(init, &providers, &windows).await;
@@ -179,15 +226,15 @@ async fn main() -> ExitCode {
 /// Cache usage from a provider payload on stdin. Statusline integration:
 /// Claude Code pipes its status JSON here, and only the rate limits are
 /// kept.
-fn ingest(provider: IngestProvider) -> ExitCode {
-    let bytes = match read_stdin_bounded() {
+fn ingest(provider: IngestProvider, max_response_bytes: usize) -> ExitCode {
+    let bytes = match read_stdin_bounded(max_response_bytes) {
         Ok(bytes) => bytes,
         Err(error) => {
             eprintln!("{error}");
             return ExitCode::FAILURE;
         }
     };
-    let env = auth::Env::from_process();
+    let env = auth::Env::from_process(max_response_bytes);
     let result = match provider {
         IngestProvider::Claude => backend::anthropic::ingest_statusline(&bytes, &env),
     };
@@ -204,13 +251,13 @@ fn ingest(provider: IngestProvider) -> ExitCode {
 }
 
 /// Read stdin, capped: a statusline payload is a few kilobytes.
-fn read_stdin_bounded() -> Result<Vec<u8>, std::io::Error> {
+fn read_stdin_bounded(max_response_bytes: usize) -> Result<Vec<u8>, std::io::Error> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::io::stdin()
-        .take(backend::MAX_RESPONSE_BYTES as u64 + 1)
+        .take(max_response_bytes as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > backend::MAX_RESPONSE_BYTES {
+    if bytes.len() > max_response_bytes {
         return Err(std::io::Error::other(
             "stdin payload exceeds 1 MiB; refusing to parse it",
         ));
@@ -245,25 +292,34 @@ mod tests {
 
     #[test]
     fn selections_default_or_deduplicate_without_reordering() {
-        let all = selection(vec![], &Provider::ALL);
-        assert_eq!(all.as_slice(), Provider::ALL.as_slice());
+        let all = selection(vec![], Provider::value_variants());
+        assert_eq!(all.as_slice(), Provider::value_variants());
         let selected = selection(
             vec![Provider::Ollama, Provider::Codex, Provider::Ollama],
-            &Provider::ALL,
+            Provider::value_variants(),
         );
         assert_eq!(
             selected.as_slice(),
             [Provider::Ollama, Provider::Codex].as_slice()
         );
-        let all = selection(vec![], &Window::ALL);
-        assert_eq!(all.as_slice(), Window::ALL.as_slice());
+        let all = selection(vec![], Window::value_variants());
+        assert_eq!(all.as_slice(), Window::value_variants());
         let selected = selection(
             vec![Window::Weekly, Window::Monthly, Window::Weekly],
-            &Window::ALL,
+            Window::value_variants(),
         );
         assert_eq!(
             selected.as_slice(),
             [Window::Weekly, Window::Monthly].as_slice()
         );
+    }
+
+    #[test]
+    fn presence_flags_follow_nonempty_semantics() {
+        assert!(present("anything").unwrap());
+        assert!(present("0").unwrap());
+        assert!(!present("").unwrap());
+        // An explicit CLI flag routes through the parser as "true".
+        assert!(present("true").unwrap());
     }
 }

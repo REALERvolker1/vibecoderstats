@@ -26,11 +26,11 @@ use std::{
 };
 use tokio::io::AsyncReadExt;
 
-/// Credential-shaped reads are capped so that corrupted files, misbehaving
-/// CLIs, and oversized exports cannot exhaust memory. A credential payload
-/// is a few kilobytes; a MiB is generous. The same cap and helpers serve
-/// the local usage cache.
-pub(crate) const MAX_CREDENTIAL_BYTES: usize = 1024 * 1024;
+/// One payload cap for every bounded read: credential files, subprocess
+/// output, HTTP bodies, the statusline cache. A payload is kilobytes, so a
+/// MiB is a generous bound against corrupted or hostile sources.
+/// Runtime-configurable through MAX_RESPONSE_BYTES.
+pub(crate) const DEFAULT_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// Variables a credential subprocess may see. Wrappers (PATH), XDG, locale,
 /// proxy, and TLS configuration are kept so NixOS-style setups keep working;
@@ -68,8 +68,6 @@ pub enum Error {
     HomeDir,
     #[error("failed to get the user data directory")]
     DataDir,
-    // Used by the Claude statusline cache, landing with the claude section.
-    #[allow(dead_code)]
     #[error("failed to get the user state directory")]
     StateDir,
     #[error("cannot read {path}")]
@@ -80,8 +78,8 @@ pub enum Error {
     },
     #[error("invalid JSON in {path}")]
     Json { path: PathBuf },
-    #[error("{path} exceeds {MAX_CREDENTIAL_BYTES} bytes")]
-    Oversized { path: PathBuf },
+    #[error("{path} exceeds {max} bytes")]
+    Oversized { path: PathBuf, max: usize },
     #[error("credential command {command} timed out")]
     CommandTimeout { command: PathBuf },
     #[error("could not run credential command {command}")]
@@ -96,8 +94,8 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
-    #[error("credential command {command} produced over {MAX_CREDENTIAL_BYTES} bytes")]
-    CommandOversized { command: PathBuf },
+    #[error("credential command {command} produced over {max} bytes")]
+    CommandOversized { command: PathBuf, max: usize },
 }
 
 /// Credential-relevant environment: process variables and standard user
@@ -115,14 +113,14 @@ struct EnvInner {
     home: Option<PathBuf>,
     data: Option<PathBuf>,
     data_local: Option<PathBuf>,
-    // Used by the Claude statusline cache, landing with the claude section.
-    #[allow(dead_code)]
     state: Option<PathBuf>,
+    max_response_bytes: usize,
 }
 
 impl Env {
-    /// Snapshot the process environment and standard user directories.
-    pub fn from_process() -> Self {
+    /// Snapshot the process environment, standard user directories, and the
+    /// runtime payload cap.
+    pub fn from_process(max_response_bytes: usize) -> Self {
         Self {
             inner: Arc::new(EnvInner {
                 vars: env::vars().collect(),
@@ -130,8 +128,14 @@ impl Env {
                 data: dirs::data_dir(),
                 data_local: dirs::data_local_dir(),
                 state: dirs::state_dir(),
+                max_response_bytes,
             }),
         }
+    }
+
+    /// The payload cap for every bounded read.
+    pub fn max_response_bytes(&self) -> usize {
+        self.inner.max_response_bytes
     }
 
     /// A nonempty variable's raw value, mirroring the old "trim to test,
@@ -156,8 +160,6 @@ impl Env {
         self.inner.data_local.as_deref().ok_or(Error::DataDir)
     }
 
-    // Used by the Claude statusline cache, landing with the claude section.
-    #[allow(dead_code)]
     pub fn state(&self) -> Result<&Path, Error> {
         self.inner.state.as_deref().ok_or(Error::StateDir)
     }
@@ -211,7 +213,8 @@ fn executable_file(path: &Path) -> bool {
 
 /// Read and parse a capped JSON file (credential stores, the usage cache).
 /// `Ok(None)` when the file does not exist.
-pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Error> {
+pub(crate) fn read_json<T: DeserializeOwned>(env: &Env, path: &Path) -> Result<Option<T>, Error> {
+    let max = env.max_response_bytes();
     let mut file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -226,15 +229,16 @@ pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, E
     // buffering them whole.
     let mut bytes = Vec::new();
     file.by_ref()
-        .take(MAX_CREDENTIAL_BYTES as u64 + 1)
+        .take(max as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|source| Error::Read {
             path: path.to_owned(),
             source,
         })?;
-    if bytes.len() > MAX_CREDENTIAL_BYTES {
+    if bytes.len() > max {
         return Err(Error::Oversized {
             path: path.to_owned(),
+            max,
         });
     }
     serde_json::from_slice(&bytes)
@@ -252,8 +256,8 @@ pub(crate) struct CommandOutput {
 }
 
 /// Run a credential command to completion: sanitized environment, no stdin,
-/// stderr discarded, stdout capped at `MAX_CREDENTIAL_BYTES`, and a hard
-/// timeout so discovery cannot hang.
+/// stderr discarded, stdout capped at the payload cap, and a hard timeout
+/// so discovery cannot hang.
 pub(crate) async fn run_command(
     executable: &Path,
     args: &[&str],
@@ -262,6 +266,7 @@ pub(crate) async fn run_command(
     provider_prefix: &str,
 ) -> Result<CommandOutput, Error> {
     tracing::debug!(command = %executable.display(), "running credential command");
+    let max = env.max_response_bytes();
     let mut command = tokio::process::Command::new(executable);
     command
         .args(args)
@@ -293,9 +298,10 @@ pub(crate) async fn run_command(
             if read == 0 {
                 break;
             }
-            if bytes.len() + read > MAX_CREDENTIAL_BYTES {
+            if bytes.len() + read > max {
                 return Err(Error::CommandOversized {
                     command: executable.to_owned(),
+                    max,
                 });
             }
             bytes.extend_from_slice(&chunk[..read]);
@@ -333,7 +339,7 @@ impl Env {
     }
 
     /// A fully specified fixed environment for tests. `data` also serves as
-    /// the local data directory.
+    /// the local data directory. The payload cap takes its default.
     pub fn fixed(
         vars: impl IntoIterator<Item = (&'static str, &'static str)>,
         home: Option<PathBuf>,
@@ -350,6 +356,7 @@ impl Env {
                 data_local: data.clone(),
                 data,
                 state,
+                max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             }),
         }
     }

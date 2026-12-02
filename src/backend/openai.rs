@@ -26,6 +26,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct Codex {
     client: reqwest::Client,
+    max_response_bytes: usize,
     credentials: Option<Credentials>,
     app_server: Option<AppServer>,
 }
@@ -85,6 +86,7 @@ impl Provider for Codex {
         }
         Ok(Self {
             client: init.client,
+            max_response_bytes: init.env.max_response_bytes(),
             credentials,
             app_server,
         })
@@ -116,13 +118,14 @@ impl Provider for Codex {
         if let Some(account) = &credentials.account {
             request = request.header("chatgpt-account-id", account);
         }
-        codex(get_json(request).await?)
+        codex(get_json(request, self.max_response_bytes).await?)
     }
 
     async fn close(&mut self) -> Result<(), Self::Error> {
         if let Some(app_server) = self.app_server.as_mut() {
             app_server.shutdown().await;
         }
+        // The HTTP fallback holds nothing to shut down.
         Ok(())
     }
 }
@@ -132,6 +135,7 @@ struct AppServer {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
+    max_response_bytes: usize,
 }
 
 impl AppServer {
@@ -156,6 +160,7 @@ impl AppServer {
             Ok(mut child) => Some(Self {
                 stdin: child.stdin.take(),
                 stdout: BufReader::new(child.stdout.take()?),
+                max_response_bytes: env.max_response_bytes(),
                 child,
             }),
             Err(error) => {
@@ -208,7 +213,7 @@ impl AppServer {
     async fn wait_response(&mut self, id: u64) -> Result<serde_json::Value, AppServerError> {
         let mut message = Vec::new();
         loop {
-            if !read_message(&mut self.stdout, &mut message).await? {
+            if !read_message(&mut self.stdout, &mut message, self.max_response_bytes).await? {
                 return Err(AppServerError::Closed);
             }
             let value: serde_json::Value =
@@ -283,6 +288,7 @@ async fn write_message(stdin: &mut ChildStdin, message: &str) -> Result<(), AppS
 async fn read_message(
     reader: &mut (impl AsyncBufRead + Unpin),
     message: &mut Vec<u8>,
+    max_bytes: usize,
 ) -> Result<bool, AppServerError> {
     message.clear();
     loop {
@@ -296,7 +302,7 @@ async fn read_message(
         match available.iter().position(|byte| *byte == b'\n') {
             Some(index) => {
                 message.extend_from_slice(&available[..index]);
-                if message.len() > super::MAX_RESPONSE_BYTES {
+                if message.len() > max_bytes {
                     return Err(AppServerError::Oversized);
                 }
                 let used = index + 1;
@@ -308,7 +314,7 @@ async fn read_message(
                 let used = available.len();
                 message.extend_from_slice(available);
                 reader.consume(used);
-                if message.len() > super::MAX_RESPONSE_BYTES {
+                if message.len() > max_bytes {
                     return Err(AppServerError::Oversized);
                 }
             }
@@ -501,32 +507,34 @@ mod tests {
             .unwrap();
         let mut reader = BufReader::new(client);
         let mut message = Vec::new();
-        assert!(read_message(&mut reader, &mut message).await.unwrap());
+        let cap = 1024;
+        assert!(read_message(&mut reader, &mut message, cap).await.unwrap());
         assert_eq!(message, br#"{"a":1}"#);
-        assert!(read_message(&mut reader, &mut message).await.unwrap());
+        assert!(read_message(&mut reader, &mut message, cap).await.unwrap());
         assert_eq!(message, br#"{"b":2}"#);
         // The trailing fragment has no newline; only the writer closing ends
         // it, and the partial bytes are discarded rather than surfaced as a
         // message.
         drop(server);
-        assert!(!read_message(&mut reader, &mut message).await.unwrap());
+        assert!(!read_message(&mut reader, &mut message, cap).await.unwrap());
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn oversized_messages_are_rejected() {
         let (mut server, client) = duplex(64);
-        // A stream of non-newline bytes past the cap must not be buffered
-        // whole. The writer is its own task: the duplex is far smaller than
-        // the stream, so writing and reading must interleave.
+        // Non-newline bytes past the cap must be rejected without being
+        // buffered whole. The writer is its own task because the duplex is
+        // far smaller than the stream, so writing and reading interleave.
         let writer = tokio::spawn(async move {
-            let mut filler = vec![b'x'; super::super::MAX_RESPONSE_BYTES + 1];
-            filler.push(b'\n');
+            let filler = [b'x'; 128];
             server.write_all(&filler).await.unwrap();
         });
         let mut reader = BufReader::new(client);
         let mut message = Vec::new();
         assert!(matches!(
-            read_message(&mut reader, &mut message).await.unwrap_err(),
+            read_message(&mut reader, &mut message, 64)
+                .await
+                .unwrap_err(),
             AppServerError::Oversized
         ));
         writer.abort();

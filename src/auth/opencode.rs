@@ -118,7 +118,7 @@ pub async fn load(env: &Env, path: &OsStr) -> Result<Option<Credentials>, Error>
         let mut auth = directory.to_owned();
         auth.push("opencode");
         auth.push("auth.json");
-        if let Some(entries) = read_json::<BTreeMap<String, OpenCredential>>(&auth)? {
+        if let Some(entries) = read_json::<BTreeMap<String, OpenCredential>>(env, &auth)? {
             let mut entries = entries;
             if let Some(found) = ["opencode-go", "opencode"]
                 .iter()
